@@ -12,11 +12,13 @@ The project is built on **C# .NET 10** using a modular, multi-project solution s
 c:/Repos/FuriMusicConsole/
 ├── bootstrap-music-synthesizer.slnx  <- .NET 10 Solution file
 ├── AGENTS.md                         <- This file (Agent instructions)
+├── README.md                         <- User documentation & quick start
+├── live.txt                          <- Active live-coding DSL script
 ├── openspec/                         <- SDD specifications, proposals, and designs
 ├── src/
-│   ├── FuriMusicConsole.Core/        <- Pure DSP engine, sequencer, and WAV exporter
-│   ├── FuriMusicConsole.Scripting/   <- Roslyn C# Scripting engine compilation
-│   └── FuriMusicConsole.CLI/         <- CLI UI (Spectre.Console) and audio player (NAudio)
+│   ├── FuriMusicConsole.Core/        <- Pure DSP engine, sequencer, WavExporter, and DSL parser
+│   ├── FuriMusicConsole.Scripting/   <- Collectible ALC assembly engine (legacy/testing support)
+│   └── FuriMusicConsole.CLI/         <- CLI visualizer loop, NAudio audio driver, and WebGuiServer
 └── tests/
     └── FuriMusicConsole.Tests/       <- xUnit tests for all components
 ```
@@ -30,10 +32,10 @@ c:/Repos/FuriMusicConsole/
 * All oscillator math, mixer algorithms, envelope shapers, and sequencer clock ticks must remain pure C# computations.
 * This ensures that the DSP engine remains 100% platform-independent and can be unit-tested in headless CI environments (Linux, macOS, Windows).
 
-### 2.2 Non-Blocking Scripting Execution (Scripting)
-* Script compilation using Microsoft Roslyn (`Microsoft.CodeAnalysis.CSharp.Scripting`) takes substantial CPU time (100ms+).
-* Script evaluations **MUST** run asynchronously on background thread-pool tasks (`Task.Run`).
-* Once compilation succeeds, parameters or active synthesizer voices must be swapped atomically and thread-safely to prevent audio thread under-runs (which cause clicks, pops, and audio dropouts).
+### 2.2 Lightweight Embedded Web Server & Bidirectional DSL Sync
+* The CLI application hosts a background-threaded HTTP/SSE server (`WebGuiServer.cs`) listening on `http://localhost:5080/`.
+* It exposes a REST API (`POST /api/state`) and a Server-Sent Events stream (`GET /api/events`) to synchronize the synthesizer parameters, sequencer patterns, and active step cursor at 10 FPS with browser clients.
+* **Feedback Loop Prevention:** To prevent infinite reload triggers when the Web UI rewrites parameters to `live.txt`, the server tracks the MD5/content hash of its writes in `LastWriteHash`. The `FileSystemWatcher` **MUST** compare the file's hash and skip hot-reloads if it matches the server's last written hash.
 
 ### 2.3 Zero-Allocation Real-time Audio Loops
 * Inside `AudioPlayer.cs` and the audio sample buffer callback loop, you **MUST NOT** perform heap allocations (avoid `new`, Linq expressions, string concatenations, or dynamic resizing).
@@ -50,7 +52,7 @@ c:/Repos/FuriMusicConsole/
   namespace FuriMusicConsole.Core.DSP;
   ```
 * **Naming Conventions:** Standard .NET PascalCase for class/method/property names; camelCase for local variables and parameters.
-* **Nullable Reference Types:** Enabled project-wide. Always handle potential nulls, especially when parsing user scripts.
+* **Nullable Reference Types:** Enabled project-wide. Always handle potential nulls, especially when parsing user input.
 * **Warnings:** Treat warnings as errors. The codebase must compile with **0 warnings and 0 errors**.
 
 ---
@@ -71,7 +73,7 @@ Trivial assertions are strictly banned. Every test assertion must satisfy:
 1. **Tautologies are BANNED:** Never write `Assert.True(true)`, `Assert.Equal(1, 1)`, or similar tautologies.
 2. **Type-Only checks must be coupled with value validation:** Asserting `Assert.NotNull(result)` alone is insufficient; you must verify properties of the returned object.
 3. **Empty Collection Checks:** Checking that an array is empty is only valid if you set up specific empty-producing preconditions, and you accompany it with a test asserting a non-empty result for different input.
-4. **Assertion visibility:** Assertions must target user-visible or API-visible behavior, not internal class fields or Tailwind/CSS style class strings.
+4. **Assertion visibility:** Assertions must target user-visible or API-visible behavior, not internal class fields or style class strings.
 
 ---
 
@@ -79,13 +81,13 @@ Trivial assertions are strictly banned. Every test assertion must satisfy:
 
 * **Build Solution:**
   ```powershell
-  dotnet build
+  dotnet build bootstrap-music-synthesizer.slnx
   ```
 * **Execute Tests:**
   ```powershell
-  dotnet test
+  dotnet test bootstrap-music-synthesizer.slnx
   ```
-* **Run CLI Interactive Terminal:**
+* **Run CLI Interactive Terminal & Web Server:**
   ```powershell
   dotnet run --project src/FuriMusicConsole.CLI
   ```

@@ -3,8 +3,10 @@ using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using FuriMusicConsole.Core.DSP;
+using FuriMusicConsole.Core.DSL;
 using FuriMusicConsole.Scripting;
 using FuriMusicConsole.CLI.Audio;
+using FuriMusicConsole.CLI.Web;
 using NAudio.Wave;
 using Spectre.Console;
 
@@ -46,21 +48,14 @@ public class Program
         sequencer.Steps[8] = "G3";
         sequencer.Steps[12] = "A#3";
 
-        // Create script context and engine
-        var scriptContext = new SynthScriptContext(sequencer, mixer, envelope);
-        var scriptEngine = new ScriptEngine(scriptContext);
-
-        // Warm up Roslyn compiler on background thread
-        scriptEngine.Warmup();
-
-        // Find the LiveTrack.cs path
-        string liveTrackPath = "LiveTrack.cs";
+        // Find the live.txt path
+        string liveTrackPath = "live.txt";
         if (!File.Exists(liveTrackPath))
         {
             var dir = AppContext.BaseDirectory;
             while (!string.IsNullOrEmpty(dir))
             {
-                var testPath = Path.Combine(dir, "LiveTrack.cs");
+                var testPath = Path.Combine(dir, "live.txt");
                 if (File.Exists(testPath))
                 {
                     liveTrackPath = testPath;
@@ -70,33 +65,85 @@ public class Program
             }
         }
 
-        // Compile and run the initial LiveTrack.cs if it exists
+        // Create the AudioPlayer
+        var audioPlayer = new AudioPlayer(sequencer, mixer, envelope);
+
+        // Initialize WebGuiServer
+        var webServer = new WebGuiServer(5080, sequencer, mixer, envelope, audioPlayer, liveTrackPath);
+        webServer.Start();
+
+        // Parse initial live.txt if it exists
         if (File.Exists(liveTrackPath))
         {
             try
             {
                 var initialContent = File.ReadAllText(liveTrackPath);
-                var initialResult = scriptEngine.LoadAndRunTrack(initialContent, out _);
-                if (initialResult.Success)
+                var result = DslParser.Parse(initialContent);
+                if (result.Success)
                 {
-                    SetStatus("Initial LiveTrack.cs loaded successfully.", true);
+                    if (result.Bpm.HasValue) sequencer.BPM = result.Bpm.Value;
+                    if (result.Volume.HasValue) audioPlayer.Volume = result.Volume.Value;
+                    if (!string.IsNullOrEmpty(result.OscillatorType))
+                    {
+                        var type = result.OscillatorType;
+                        IOscillator newVoice = type switch
+                        {
+                            "sine" => new SineOscillator(),
+                            "square" => new SquareOscillator(),
+                            "triangle" => new TriangleOscillator(),
+                            "sawtooth" => new SawtoothOscillator(),
+                            _ => throw new ArgumentException($"Invalid oscillator type: {type}")
+                        };
+                        float currentFreq = 0f;
+                        if (mixer.Voices.Count > 0)
+                        {
+                            currentFreq = mixer.Voices[0].Frequency;
+                        }
+                        newVoice.Frequency = currentFreq;
+                        if (mixer.Voices.Count > 0)
+                        {
+                            mixer.Voices[0] = newVoice;
+                        }
+                        else
+                        {
+                            mixer.Voices.Add(newVoice);
+                        }
+                    }
+                    if (result.Adsr != null)
+                    {
+                        envelope.AttackTime = result.Adsr.Attack;
+                        envelope.DecayTime = result.Adsr.Decay;
+                        envelope.SustainLevel = result.Adsr.Sustain;
+                        envelope.ReleaseTime = result.Adsr.Release;
+                    }
+                    if (result.ClearSteps)
+                    {
+                        Array.Clear(sequencer.Steps, 0, sequencer.Steps.Length);
+                    }
+                    foreach (var kvp in result.StepUpdates)
+                    {
+                        if (kvp.Key >= 0 && kvp.Key < sequencer.Steps.Length)
+                        {
+                            sequencer.Steps[kvp.Key] = kvp.Value;
+                        }
+                    }
+
+                    SetStatus("Initial live.txt loaded successfully.", true);
                 }
                 else
                 {
-                    var errors = initialResult.Errors.Count > 0 
-                        ? string.Join('\n', initialResult.Errors) 
-                        : initialResult.Exception?.Message ?? "Unknown compilation/runtime error";
+                    var errors = string.Join('\n', result.Errors);
                     SetStatus($"[red]Initial Load Failed:[/] {errors}", false);
                 }
             }
             catch (Exception ex)
             {
-                SetStatus($"[red]Failed to read initial LiveTrack.cs:[/] {ex.Message}", false);
+                SetStatus($"[red]Failed to read initial live.txt:[/] {ex.Message}", false);
             }
         }
         else
         {
-            SetStatus($"[yellow]LiveTrack.cs not found at:[/] {liveTrackPath}", false);
+            SetStatus($"[yellow]live.txt not found at:[/] {liveTrackPath}", false);
         }
 
         // Setup the File Watcher
@@ -104,22 +151,75 @@ public class Program
         {
             if (string.IsNullOrEmpty(content))
             {
-                SetStatus("[red]Error:[/] Could not read LiveTrack.cs after multiple attempts (file locked).", false);
+                SetStatus("[red]Error:[/] Could not read live.txt after multiple attempts.", false);
+                return;
+            }
+
+            // Prevent feedback loops by comparing hash
+            string currentHash = WebGuiServer.ComputeHash(content);
+            if (currentHash == webServer.LastWriteHash)
+            {
                 return;
             }
 
             Task.Run(() =>
             {
-                var result = scriptEngine.LoadAndRunTrack(content, out _);
+                var result = DslParser.Parse(content);
                 if (result.Success)
                 {
+                    if (result.Bpm.HasValue) sequencer.BPM = result.Bpm.Value;
+                    if (result.Volume.HasValue) audioPlayer.Volume = result.Volume.Value;
+                    if (!string.IsNullOrEmpty(result.OscillatorType))
+                    {
+                        var type = result.OscillatorType;
+                        IOscillator newVoice = type switch
+                        {
+                            "sine" => new SineOscillator(),
+                            "square" => new SquareOscillator(),
+                            "triangle" => new TriangleOscillator(),
+                            "sawtooth" => new SawtoothOscillator(),
+                            _ => throw new ArgumentException($"Invalid oscillator type: {type}")
+                        };
+                        float currentFreq = 0f;
+                        if (mixer.Voices.Count > 0)
+                        {
+                            currentFreq = mixer.Voices[0].Frequency;
+                        }
+                        newVoice.Frequency = currentFreq;
+                        if (mixer.Voices.Count > 0)
+                        {
+                            mixer.Voices[0] = newVoice;
+                        }
+                        else
+                        {
+                            mixer.Voices.Add(newVoice);
+                        }
+                    }
+                    if (result.Adsr != null)
+                    {
+                        envelope.AttackTime = result.Adsr.Attack;
+                        envelope.DecayTime = result.Adsr.Decay;
+                        envelope.SustainLevel = result.Adsr.Sustain;
+                        envelope.ReleaseTime = result.Adsr.Release;
+                    }
+                    if (result.ClearSteps)
+                    {
+                        Array.Clear(sequencer.Steps, 0, sequencer.Steps.Length);
+                    }
+                    foreach (var kvp in result.StepUpdates)
+                    {
+                        if (kvp.Key >= 0 && kvp.Key < sequencer.Steps.Length)
+                        {
+                            sequencer.Steps[kvp.Key] = kvp.Value;
+                        }
+                    }
+
                     SetStatus($"[green]Hot-reload successful at {DateTime.Now:HH:mm:ss}[/]", true);
+                    webServer.BroadcastState();
                 }
                 else
                 {
-                    var errors = result.Errors.Count > 0 
-                        ? string.Join('\n', result.Errors) 
-                        : result.Exception?.Message ?? "Unknown error";
+                    var errors = string.Join('\n', result.Errors);
                     SetStatus($"[red]Hot-reload failed:[/] {errors}", false);
                 }
             });
@@ -127,9 +227,6 @@ public class Program
 
         watcher.Start();
 
-        // Create the AudioPlayer
-        var audioPlayer = new AudioPlayer(sequencer, mixer, envelope);
-        
         // Default playback is playing
         audioPlayer.Play();
 
@@ -140,7 +237,7 @@ public class Program
 
         try
         {
-            // WasapiOut is preferred for Windows low-latency
+            // WASAPI is preferred for low latency
             outputDevice = new WasapiOut(NAudio.CoreAudioApi.AudioClientShareMode.Shared, 60);
             outputDevice.Init(audioPlayer);
             outputDevice.Play();
@@ -175,15 +272,24 @@ public class Program
                     {
                         audioPlayer.Read(dummyBuffer, 0, dummyBuffer.Length);
                     }
-                    // Sleep equivalent time: 1024 samples / (44100 samples/sec * 2 channels) ≈ 11.6ms
                     Thread.Sleep(11);
                 }
             });
         }
 
+        int lastStepIndex = -1;
+
         // Non-blocking 10 FPS Loop
         while (_appRunning)
         {
+            // Sync step progression to Web SSE clients when step advances
+            int currentStep = audioPlayer.CurrentStepIndex;
+            if (currentStep != lastStepIndex)
+            {
+                lastStepIndex = currentStep;
+                webServer.BroadcastState();
+            }
+
             if (!Console.IsOutputRedirected)
             {
                 Console.Clear();
@@ -193,7 +299,7 @@ public class Program
             AnsiConsole.Write(
                 new Panel(
                     new Align(
-                        new Markup("[bold yellow]FURI MUSIC CONSOLE SYNTHESIZER[/] - Live C# Scripting & Hot Reload"),
+                        new Markup("[bold yellow]FURI MUSIC CONSOLE SYNTHESIZER[/] - Live Web GUI & DSL Parser"),
                         HorizontalAlignment.Center
                     )
                 ).Expand().BorderColor(Color.Yellow)
@@ -220,7 +326,13 @@ public class Program
             statusTable.AddColumn("Value");
 
             statusTable.AddRow("[bold cyan]BPM[/]", $"{sequencer.BPM:F1}");
-            statusTable.AddRow("[bold cyan]Oscillator[/]", $"{scriptContext.ActiveOscillatorType}");
+            
+            string activeOscType = "sine";
+            if (mixer.Voices.Count > 0)
+            {
+                activeOscType = mixer.Voices[0].GetType().Name.Replace("Oscillator", "").ToLowerInvariant();
+            }
+            statusTable.AddRow("[bold cyan]Oscillator[/]", activeOscType);
             statusTable.AddRow("[bold cyan]Master Volume[/]", $"{audioPlayer.Volume * 100:F0}%");
             statusTable.AddRow("[bold cyan]State[/]", audioPlayer.IsPlaying ? "[green]Playing[/]" : "[red]Paused/Stopped[/]");
             statusTable.AddRow("[bold magenta]ADSR Envelope[/]", "");
@@ -240,8 +352,6 @@ public class Program
             sequencerTable.AddColumn("[bold blue]Note[/]");
             sequencerTable.AddColumn("[bold blue]Step[/]");
             sequencerTable.AddColumn("[bold blue]Note[/]");
-
-            int currentStep = audioPlayer.CurrentStepIndex;
 
             for (int step = 0; step < 8; step++)
             {
@@ -356,6 +466,7 @@ public class Program
         }
 
         // Cleanup
+        webServer.Stop();
         watcher.Stop();
 
         if (outputDevice != null)

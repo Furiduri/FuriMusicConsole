@@ -1,0 +1,735 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Net;
+using System.Text;
+using System.Text.Json;
+using System.Threading;
+using FuriMusicConsole.Core.DSP;
+using FuriMusicConsole.Core.DSL;
+using FuriMusicConsole.CLI.Audio;
+
+namespace FuriMusicConsole.CLI.Web;
+
+public class WebGuiServer
+{
+    private readonly int _port;
+    private readonly Sequencer _sequencer;
+    private readonly Mixer _mixer;
+    private readonly AdsrEnvelope _envelope;
+    private readonly AudioPlayer _audioPlayer;
+    private readonly string _liveTrackPath;
+    private readonly HttpListener _listener;
+    private bool _isRunning;
+    private Thread? _listenerThread;
+    
+    private readonly List<HttpListenerResponse> _clients = new();
+    private readonly object _clientsLock = new();
+    private readonly object _fileLock = new();
+
+    public string? LastWriteHash { get; private set; }
+
+    public WebGuiServer(int port, Sequencer sequencer, Mixer mixer, AdsrEnvelope envelope, AudioPlayer audioPlayer, string liveTrackPath)
+    {
+        _port = port;
+        _sequencer = sequencer ?? throw new ArgumentNullException(nameof(sequencer));
+        _mixer = mixer ?? throw new ArgumentNullException(nameof(mixer));
+        _envelope = envelope ?? throw new ArgumentNullException(nameof(envelope));
+        _audioPlayer = audioPlayer ?? throw new ArgumentNullException(nameof(audioPlayer));
+        _liveTrackPath = liveTrackPath ?? throw new ArgumentNullException(nameof(liveTrackPath));
+
+        _listener = new HttpListener();
+        _listener.Prefixes.Add($"http://localhost:{port}/");
+    }
+
+    public void Start()
+    {
+        if (_isRunning) return;
+        _isRunning = true;
+        _listener.Start();
+
+        _listenerThread = new Thread(ListenLoop)
+        {
+            IsBackground = true,
+            Name = "WebGuiServerListener"
+        };
+        _listenerThread.Start();
+    }
+
+    public void Stop()
+    {
+        _isRunning = false;
+        try { _listener.Stop(); } catch { }
+        try { _listener.Close(); } catch { }
+
+        lock (_clientsLock)
+        {
+            foreach (var client in _clients)
+            {
+                try { client.Close(); } catch { }
+            }
+            _clients.Clear();
+        }
+
+        if (_listenerThread != null && _listenerThread.IsAlive)
+        {
+            _listenerThread.Join(500);
+        }
+    }
+
+    public void BroadcastState()
+    {
+        var payload = GetStateJson();
+        var bytes = Encoding.UTF8.GetBytes($"data: {payload}\n\n");
+
+        List<HttpListenerResponse> activeClients;
+        lock (_clientsLock)
+        {
+            activeClients = new List<HttpListenerResponse>(_clients);
+        }
+
+        foreach (var client in activeClients)
+        {
+            try
+            {
+                client.OutputStream.Write(bytes);
+                client.OutputStream.Flush();
+            }
+            catch
+            {
+                lock (_clientsLock)
+                {
+                    _clients.Remove(client);
+                }
+                try { client.Close(); } catch { }
+            }
+        }
+    }
+
+    private void ListenLoop()
+    {
+        while (_isRunning)
+        {
+            try
+            {
+                var context = _listener.GetContext();
+                ThreadPool.QueueUserWorkItem(HandleRequest, context);
+            }
+            catch (HttpListenerException)
+            {
+                break;
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"Error in HTTP listener: {ex.Message}");
+            }
+        }
+    }
+
+    private void HandleRequest(object? state)
+    {
+        if (state is not HttpListenerContext context) return;
+
+        var request = context.Request;
+        var response = context.Response;
+
+        try
+        {
+            var path = request.Url?.AbsolutePath;
+            var method = request.HttpMethod;
+
+            if (method == "GET" && path == "/")
+            {
+                ServeDashboard(response);
+            }
+            else if (method == "GET" && path == "/api/events")
+            {
+                HandleEventsStream(response);
+            }
+            else if (method == "POST" && path == "/api/state")
+            {
+                HandlePostState(request, response);
+            }
+            else
+            {
+                response.StatusCode = 404;
+                response.Close();
+            }
+        }
+        catch (Exception ex)
+        {
+            try
+            {
+                response.StatusCode = 500;
+                byte[] errorBytes = Encoding.UTF8.GetBytes(ex.Message);
+                response.OutputStream.Write(errorBytes);
+                response.Close();
+            }
+            catch { }
+        }
+    }
+
+    private void ServeDashboard(HttpListenerResponse response)
+    {
+        var html = GetDashboardHtml();
+        response.StatusCode = 200;
+        response.ContentType = "text/html";
+        byte[] htmlBytes = Encoding.UTF8.GetBytes(html);
+        response.OutputStream.Write(htmlBytes);
+        response.Close();
+    }
+
+    private void HandleEventsStream(HttpListenerResponse response)
+    {
+        response.StatusCode = 200;
+        response.ContentType = "text/event-stream";
+        response.Headers.Add("Cache-Control", "no-cache");
+        response.Headers.Add("Access-Control-Allow-Origin", "*");
+
+        var initialPayload = GetStateJson();
+        var initialBytes = Encoding.UTF8.GetBytes($"data: {initialPayload}\n\n");
+        response.OutputStream.Write(initialBytes);
+        response.OutputStream.Flush();
+
+        lock (_clientsLock)
+        {
+            _clients.Add(response);
+        }
+    }
+
+    private void HandlePostState(HttpListenerRequest request, HttpListenerResponse response)
+    {
+        using var reader = new StreamReader(request.InputStream, request.ContentEncoding ?? Encoding.UTF8);
+        var body = reader.ReadToEnd();
+
+        using (var doc = JsonDocument.Parse(body))
+        {
+            var root = doc.RootElement;
+
+            if (root.TryGetProperty("bpm", out var bpmProp))
+            {
+                _sequencer.BPM = bpmProp.GetDouble();
+            }
+            if (root.TryGetProperty("volume", out var volProp))
+            {
+                _audioPlayer.Volume = (float)volProp.GetDouble();
+            }
+            if (root.TryGetProperty("oscillatorType", out var oscProp))
+            {
+                var type = oscProp.GetString()?.ToLowerInvariant();
+                if (type == "sine" || type == "square" || type == "triangle" || type == "sawtooth")
+                {
+                    IOscillator newVoice = type switch
+                    {
+                        "sine" => new SineOscillator(),
+                        "square" => new SquareOscillator(),
+                        "triangle" => new TriangleOscillator(),
+                        "sawtooth" => new SawtoothOscillator(),
+                        _ => throw new ArgumentException($"Invalid oscillator type: {type}")
+                    };
+                    float currentFreq = 0f;
+                    if (_mixer.Voices.Count > 0)
+                    {
+                        currentFreq = _mixer.Voices[0].Frequency;
+                    }
+                    newVoice.Frequency = currentFreq;
+                    if (_mixer.Voices.Count > 0)
+                    {
+                        _mixer.Voices[0] = newVoice;
+                    }
+                    else
+                    {
+                        _mixer.Voices.Add(newVoice);
+                    }
+                }
+            }
+            if (root.TryGetProperty("adsr", out var adsrProp))
+            {
+                if (adsrProp.TryGetProperty("attack", out var a)) _envelope.AttackTime = (float)a.GetDouble();
+                if (adsrProp.TryGetProperty("decay", out var d)) _envelope.DecayTime = (float)d.GetDouble();
+                if (adsrProp.TryGetProperty("sustain", out var s)) _envelope.SustainLevel = (float)s.GetDouble();
+                if (adsrProp.TryGetProperty("release", out var r)) _envelope.ReleaseTime = (float)r.GetDouble();
+            }
+            if (root.TryGetProperty("clear", out var clearProp) && clearProp.GetBoolean())
+            {
+                Array.Clear(_sequencer.Steps, 0, _sequencer.Steps.Length);
+            }
+            if (root.TryGetProperty("steps", out var stepsProp) && stepsProp.ValueKind == JsonValueKind.Array)
+            {
+                Array.Clear(_sequencer.Steps, 0, _sequencer.Steps.Length);
+                int idx = 0;
+                foreach (var item in stepsProp.EnumerateArray())
+                {
+                    if (idx < _sequencer.Steps.Length)
+                    {
+                        _sequencer.Steps[idx] = item.ValueKind == JsonValueKind.Null ? null : item.GetString();
+                    }
+                    idx++;
+                }
+            }
+            if (root.TryGetProperty("text", out var textProp))
+            {
+                var textVal = textProp.GetString();
+                if (textVal != null)
+                {
+                    Array.Clear(_sequencer.Steps, 0, _sequencer.Steps.Length);
+                    var dslRes = DslParser.Parse("text: " + textVal);
+                    if (dslRes.Success)
+                    {
+                        foreach (var kvp in dslRes.StepUpdates)
+                        {
+                            if (kvp.Key >= 0 && kvp.Key < _sequencer.Steps.Length)
+                            {
+                                _sequencer.Steps[kvp.Key] = kvp.Value;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        PersistState();
+        BroadcastState();
+
+        response.StatusCode = 200;
+        response.ContentType = "application/json";
+        byte[] okBytes = Encoding.UTF8.GetBytes("{\"status\":\"ok\"}");
+        response.OutputStream.Write(okBytes);
+        response.Close();
+    }
+
+    private void PersistState()
+    {
+        lock (_fileLock)
+        {
+            var sb = new StringBuilder();
+            sb.AppendLine($"bpm {_sequencer.BPM.ToString(CultureInfo.InvariantCulture)}");
+            sb.AppendLine($"volume {_audioPlayer.Volume.ToString(CultureInfo.InvariantCulture)}");
+            if (_mixer.Voices.Count > 0)
+            {
+                var oscType = _mixer.Voices[0].GetType().Name.Replace("Oscillator", "").ToLowerInvariant();
+                sb.AppendLine($"oscillator {oscType}");
+            }
+            sb.AppendLine($"adsr {_envelope.AttackTime.ToString(CultureInfo.InvariantCulture)} {_envelope.DecayTime.ToString(CultureInfo.InvariantCulture)} {_envelope.SustainLevel.ToString(CultureInfo.InvariantCulture)} {_envelope.ReleaseTime.ToString(CultureInfo.InvariantCulture)}");
+            for (int i = 0; i < _sequencer.Steps.Length; i++)
+            {
+                if (!string.IsNullOrEmpty(_sequencer.Steps[i]))
+                {
+                    sb.AppendLine($"step {i} {_sequencer.Steps[i]}");
+                }
+            }
+
+            string content = sb.ToString();
+            LastWriteHash = ComputeHash(content);
+            File.WriteAllText(_liveTrackPath, content);
+        }
+    }
+
+    public static string ComputeHash(string content)
+    {
+        using var md5 = System.Security.Cryptography.MD5.Create();
+        byte[] inputBytes = Encoding.UTF8.GetBytes(content);
+        byte[] hashBytes = md5.ComputeHash(inputBytes);
+        return Convert.ToHexString(hashBytes);
+    }
+
+    private string GetStateJson()
+    {
+        var stepsList = new List<string?>();
+        foreach (var step in _sequencer.Steps)
+        {
+            stepsList.Add(step);
+        }
+
+        var oscType = "sine";
+        if (_mixer.Voices.Count > 0)
+        {
+            oscType = _mixer.Voices[0].GetType().Name.Replace("Oscillator", "").ToLowerInvariant();
+        }
+
+        var stateObj = new
+        {
+            bpm = _sequencer.BPM,
+            volume = _audioPlayer.Volume,
+            oscillatorType = oscType,
+            adsr = new
+            {
+                attack = _envelope.AttackTime,
+                decay = _envelope.DecayTime,
+                sustain = _envelope.SustainLevel,
+                release = _envelope.ReleaseTime
+            },
+            steps = stepsList,
+            currentStepIndex = _audioPlayer.CurrentStepIndex
+        };
+
+        return JsonSerializer.Serialize(stateObj);
+    }
+
+    private string GetDashboardHtml()
+    {
+        return @"<!DOCTYPE html>
+<html lang=""en"">
+<head>
+    <meta charset=""UTF-8"">
+    <meta name=""viewport"" content=""width=device-width, initial-scale=1.0"">
+    <title>Furi Music Console - Live Web Studio</title>
+    <script src=""https://cdn.tailwindcss.com""></script>
+    <style>
+        .glass {
+            background: rgba(15, 23, 42, 0.65);
+            backdrop-filter: blur(16px);
+            -webkit-backdrop-filter: blur(16px);
+            border: 1px solid rgba(255, 255, 255, 0.08);
+        }
+        .step-cell.active {
+            background-color: #a855f7;
+            box-shadow: 0 0 12px #a855f7, 0 0 4px #a855f7;
+        }
+        .step-col-highlight {
+            border-left: 2px solid rgba(34, 211, 238, 0.8);
+            border-right: 2px solid rgba(34, 211, 238, 0.8);
+            background: rgba(34, 211, 238, 0.05);
+        }
+    </style>
+</head>
+<body class=""bg-slate-950 text-slate-100 min-h-screen font-sans bg-radial-at-t from-slate-900 via-slate-950 to-black"">
+
+    <div class=""max-w-6xl mx-auto px-4 py-8"">
+        <header class=""flex justify-between items-center mb-8 pb-4 border-b border-white/5"">
+            <div>
+                <h1 class=""text-3xl font-extrabold tracking-tight bg-gradient-to-r from-purple-400 via-pink-500 to-cyan-400 bg-clip-text text-transparent"">
+                    Furi Music Console
+                </h1>
+                <p class=""text-sm text-slate-400"">Embedded Hardware Synth Controller</p>
+            </div>
+            <div class=""flex items-center gap-2"">
+                <span class=""h-2.5 w-2.5 rounded-full bg-emerald-500 animate-pulse""></span>
+                <span class=""text-xs font-semibold text-emerald-400 tracking-wider uppercase"">Connected via SSE</span>
+            </div>
+        </header>
+
+        <div class=""grid grid-cols-1 lg:grid-cols-4 gap-6"">
+            <!-- Controls Sidebar -->
+            <div class=""lg:col-span-1 flex flex-col gap-6"">
+                <!-- Master Settings -->
+                <div class=""glass p-6 rounded-2xl flex flex-col gap-5 shadow-lg"">
+                    <h2 class=""text-lg font-bold text-slate-200 flex items-center gap-2"">
+                        <span>🎛️</span> Master Settings
+                    </h2>
+                    
+                    <div>
+                        <div class=""flex justify-between text-sm mb-1.5"">
+                            <span class=""text-slate-400"">Tempo (BPM)</span>
+                            <span id=""bpm-val"" class=""font-mono text-cyan-400 font-bold"">120</span>
+                        </div>
+                        <input type=""range"" id=""bpm"" min=""40"" min-value=""40"" max=""240"" step=""1"" value=""120"" 
+                               class=""w-full h-1.5 bg-slate-800 rounded-lg appearance-none cursor-pointer accent-cyan-400"">
+                    </div>
+
+                    <div>
+                        <div class=""flex justify-between text-sm mb-1.5"">
+                            <span class=""text-slate-400"">Volume</span>
+                            <span id=""volume-val"" class=""font-mono text-cyan-400 font-bold"">0.80</span>
+                        </div>
+                        <input type=""range"" id=""volume"" min=""0"" max=""1"" step=""0.02"" value=""0.80"" 
+                               class=""w-full h-1.5 bg-slate-800 rounded-lg appearance-none cursor-pointer accent-cyan-400"">
+                    </div>
+
+                    <div>
+                        <label class=""block text-sm text-slate-400 mb-1.5"">Oscillator Type</label>
+                        <select id=""oscillatorType"" class=""w-full bg-slate-900 border border-white/10 rounded-lg px-3 py-2 text-sm text-slate-200 outline-none focus:border-purple-500"">
+                            <option value=""sine"">Sine Wave</option>
+                            <option value=""square"">Square Wave</option>
+                            <option value=""triangle"">Triangle Wave</option>
+                            <option value=""sawtooth"">Sawtooth Wave</option>
+                        </select>
+                    </div>
+                </div>
+
+                <!-- ADSR Envelope -->
+                <div class=""glass p-6 rounded-2xl flex flex-col gap-4 shadow-lg"">
+                    <h2 class=""text-lg font-bold text-slate-200 flex items-center gap-2"">
+                        <span>📈</span> ADSR Envelope
+                    </h2>
+                    
+                    <div>
+                        <div class=""flex justify-between text-xs mb-1"">
+                            <span class=""text-slate-400"">Attack (s)</span>
+                            <span id=""attack-val"" class=""font-mono text-purple-400"">0.10</span>
+                        </div>
+                        <input type=""range"" id=""attack"" min=""0"" max=""2"" step=""0.05"" value=""0.10"" 
+                               class=""w-full h-1 bg-slate-850 rounded-lg appearance-none cursor-pointer accent-purple-500"">
+                    </div>
+
+                    <div>
+                        <div class=""flex justify-between text-xs mb-1"">
+                            <span class=""text-slate-400"">Decay (s)</span>
+                            <span id=""decay-val"" class=""font-mono text-purple-400"">0.20</span>
+                        </div>
+                        <input type=""range"" id=""decay"" min=""0"" max=""2"" step=""0.05"" value=""0.20"" 
+                               class=""w-full h-1 bg-slate-850 rounded-lg appearance-none cursor-pointer accent-purple-500"">
+                    </div>
+
+                    <div>
+                        <div class=""flex justify-between text-xs mb-1"">
+                            <span class=""text-slate-400"">Sustain Level</span>
+                            <span id=""sustain-val"" class=""font-mono text-purple-400"">0.80</span>
+                        </div>
+                        <input type=""range"" id=""sustain"" min=""0"" max=""1"" step=""0.05"" value=""0.80"" 
+                               class=""w-full h-1 bg-slate-850 rounded-lg appearance-none cursor-pointer accent-purple-500"">
+                    </div>
+
+                    <div>
+                        <div class=""flex justify-between text-xs mb-1"">
+                            <span class=""text-slate-400"">Release (s)</span>
+                            <span id=""release-val"" class=""font-mono text-purple-400"">0.30</span>
+                        </div>
+                        <input type=""range"" id=""release"" min=""0"" max=""2"" step=""0.05"" value=""0.30"" 
+                               class=""w-full h-1 bg-slate-850 rounded-lg appearance-none cursor-pointer accent-purple-500"">
+                    </div>
+                </div>
+            </div>
+
+            <!-- Grid Sequencer and Macros -->
+            <div class=""lg:col-span-3 flex flex-col gap-6"">
+                <!-- Text-to-Sound Macro -->
+                <div class=""glass p-6 rounded-2xl shadow-lg flex gap-4 items-center"">
+                    <div class=""flex-1"">
+                        <label class=""block text-sm font-semibold text-slate-300 mb-1.5"">Text-to-Sound Macro Generator</label>
+                        <input type=""text"" id=""textMacro"" placeholder=""Type text to program melodic pentatonic loops...""
+                               class=""w-full bg-slate-900 border border-white/10 rounded-lg px-4 py-2 text-sm text-slate-100 outline-none focus:border-cyan-400"">
+                    </div>
+                    <button id=""btnGenerate"" class=""self-end bg-gradient-to-r from-purple-500 to-pink-500 hover:from-purple-600 hover:to-pink-600 px-6 py-2 rounded-lg text-sm font-bold tracking-wide uppercase transition shadow-lg shadow-purple-500/20"">
+                        Generate
+                    </button>
+                    <button id=""btnClear"" class=""self-end bg-slate-900 border border-white/10 hover:bg-slate-800 px-4 py-2 rounded-lg text-sm font-bold uppercase transition"">
+                        Clear
+                    </button>
+                </div>
+
+                <!-- Step Sequencer Grid -->
+                <div class=""glass p-6 rounded-2xl shadow-lg overflow-x-auto flex-1 flex flex-col justify-between min-h-[480px]"">
+                    <div class=""flex justify-between items-center mb-4"">
+                        <h2 class=""text-lg font-bold text-slate-200"">Step Sequencer Pattern</h2>
+                        <span class=""text-xs text-slate-500"">A-Minor Pentatonic Scale</span>
+                    </div>
+
+                    <div class=""flex-1 flex flex-col justify-between"">
+                        <div id=""sequencer-grid"" class=""grid grid-cols-17 gap-1.5 select-none min-w-[700px]"">
+                            <!-- JS will dynamically inject the grid cells here -->
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        const pentatonicScale = [""C6"", ""A5"", ""G5"", ""E5"", ""D5"", ""C5"", ""A4"", ""G4"", ""E4"", ""D4"", ""C4"", ""A3""];
+        const stepsCount = 16;
+        let activeStepsState = Array(stepsCount).fill(null);
+
+        // Generate grid UI elements
+        const gridContainer = document.getElementById(""sequencer-grid"");
+        
+        function rebuildGridUI() {
+            gridContainer.innerHTML = '';
+            
+            // Header Row (Label + Step Index Headers)
+            const labelCol = document.createElement(""div"");
+            labelCol.className = ""text-slate-500 text-xs font-bold font-mono flex items-center pr-2"";
+            labelCol.textContent = ""Note"";
+            gridContainer.appendChild(labelCol);
+            
+            for (let s = 0; s < stepsCount; s++) {
+                const headerCell = document.createElement(""div"");
+                headerCell.className = `text-center text-xs font-mono font-bold py-1 text-slate-500 step-header-col-${s}`;
+                headerCell.textContent = s.toString().padStart(2, '0');
+                gridContainer.appendChild(headerCell);
+            }
+
+            // Note Rows
+            pentatonicScale.forEach((note, noteIdx) => {
+                const noteLabel = document.createElement(""div"");
+                noteLabel.className = ""text-xs font-mono font-semibold flex items-center pr-2 text-slate-400"";
+                noteLabel.textContent = note;
+                gridContainer.appendChild(noteLabel);
+
+                for (let s = 0; s < stepsCount; s++) {
+                    const cell = document.createElement(""div"");
+                    cell.className = `h-9 rounded cursor-pointer transition-all border border-white/5 bg-slate-900/60 hover:bg-slate-800/80 step-cell step-col-${s}`;
+                    cell.dataset.step = s;
+                    cell.dataset.note = note;
+
+                    if (activeStepsState[s] === note) {
+                        cell.classList.add(""active"");
+                    }
+
+                    cell.addEventListener(""click"", () => toggleStep(s, note));
+                    gridContainer.appendChild(cell);
+                }
+            });
+        }
+
+        // Apply grid layout dynamically for 17 columns (1 for labels, 16 for steps)
+        gridContainer.style.gridTemplateColumns = ""4.5rem repeat(16, minmax(0, 1fr))"";
+
+        function toggleStep(stepIndex, note) {
+            let nextNote = note;
+            if (activeStepsState[stepIndex] === note) {
+                nextNote = null;
+            }
+            activeStepsState[stepIndex] = nextNote;
+            rebuildGridUI();
+            postState({ steps: activeStepsState });
+        }
+
+        // POST api state updates
+        function postState(payload) {
+            fetch(""/api/state"", {
+                method: ""POST"",
+                headers: { ""Content-Type"": ""application/json"" },
+                body: JSON.stringify(payload)
+            }).catch(err => console.error(""Failed to post state: "", err));
+        }
+
+        // Bind control elements
+        const bpmInput = document.getElementById(""bpm"");
+        const bpmVal = document.getElementById(""bpm-val"");
+        bpmInput.addEventListener(""input"", (e) => {
+            bpmVal.textContent = e.target.value;
+            postState({ bpm: parseFloat(e.target.value) });
+        });
+
+        const volumeInput = document.getElementById(""volume"");
+        const volumeVal = document.getElementById(""volume-val"");
+        volumeInput.addEventListener(""input"", (e) => {
+            volumeVal.textContent = parseFloat(e.target.value).toFixed(2);
+            postState({ volume: parseFloat(e.target.value) });
+        });
+
+        const oscSelect = document.getElementById(""oscillatorType"");
+        oscSelect.addEventListener(""change"", (e) => {
+            postState({ oscillatorType: e.target.value });
+        });
+
+        // ADSR Slider Binds
+        const attackInput = document.getElementById(""attack"");
+        const attackVal = document.getElementById(""attack-val"");
+        const decayInput = document.getElementById(""decay"");
+        const decayVal = document.getElementById(""decay-val"");
+        const sustainInput = document.getElementById(""sustain"");
+        const sustainVal = document.getElementById(""sustain-val"");
+        const releaseInput = document.getElementById(""release"");
+        const releaseVal = document.getElementById(""release-val"");
+
+        function getAdsrPayload() {
+            return {
+                adsr: {
+                    attack: parseFloat(attackInput.value),
+                    decay: parseFloat(decayInput.value),
+                    sustain: parseFloat(sustainInput.value),
+                    release: parseFloat(releaseInput.value)
+                }
+            };
+        }
+
+        [attackInput, decayInput, sustainInput, releaseInput].forEach(input => {
+            input.addEventListener(""input"", (e) => {
+                const valSpan = document.getElementById(`${e.target.id}-val`);
+                valSpan.textContent = parseFloat(e.target.value).toFixed(2);
+                postState(getAdsrPayload());
+            });
+        });
+
+        // Text Generator Macro
+        const textMacro = document.getElementById(""textMacro"");
+        const btnGenerate = document.getElementById(""btnGenerate"");
+        btnGenerate.addEventListener(""click"", () => {
+            if (textMacro.value) {
+                postState({ text: textMacro.value });
+                textMacro.value = """";
+            }
+        });
+        textMacro.addEventListener(""keypress"", (e) => {
+            if (e.key === ""Enter"" && textMacro.value) {
+                postState({ text: textMacro.value });
+                textMacro.value = """";
+            }
+        });
+
+        // Clear button
+        document.getElementById(""btnClear"").addEventListener(""click"", () => {
+            activeStepsState = Array(stepsCount).fill(null);
+            rebuildGridUI();
+            postState({ clear: true });
+        });
+
+        // SSE Synchronization Setup
+        let currentVisualCursor = -1;
+        const eventSource = new EventSource(""/api/events"");
+
+        eventSource.onmessage = function(event) {
+            const state = JSON.parse(event.data);
+            
+            // Programmatic update of controls (doesn't trigger user input handlers)
+            bpmInput.value = state.bpm;
+            bpmVal.textContent = Math.round(state.bpm);
+
+            volumeInput.value = state.volume;
+            volumeVal.textContent = state.volume.toFixed(2);
+
+            oscSelect.value = state.oscillatorType;
+
+            attackInput.value = state.adsr.attack;
+            attackVal.textContent = state.adsr.attack.toFixed(2);
+            
+            decayInput.value = state.adsr.decay;
+            decayVal.textContent = state.adsr.decay.toFixed(2);
+            
+            sustainInput.value = state.adsr.sustain;
+            sustainVal.textContent = state.adsr.sustain.toFixed(2);
+            
+            releaseInput.value = state.adsr.release;
+            releaseVal.textContent = state.adsr.release.toFixed(2);
+
+            // Update steps state
+            let changed = false;
+            for (let i = 0; i < stepsCount; i++) {
+                if (activeStepsState[i] !== state.steps[i]) {
+                    activeStepsState[i] = state.steps[i];
+                    changed = true;
+                }
+            }
+
+            if (changed) {
+                rebuildGridUI();
+            }
+
+            // Sync visual playhead step cursor
+            const playhead = state.currentStepIndex;
+            if (playhead !== currentVisualCursor) {
+                // Clear old highlight
+                if (currentVisualCursor !== -1) {
+                    document.querySelectorAll(`.step-col-${currentVisualCursor}`).forEach(el => el.classList.remove(""step-col-highlight""));
+                    document.querySelector(`.step-header-col-${currentVisualCursor}`)?.classList.remove(""text-cyan-450"", ""scale-110"");
+                }
+                
+                // Add new highlight
+                currentVisualCursor = playhead;
+                if (currentVisualCursor !== -1) {
+                    document.querySelectorAll(`.step-col-${currentVisualCursor}`).forEach(el => el.classList.add(""step-col-highlight""));
+                    document.querySelector(`.step-header-col-${currentVisualCursor}`)?.classList.add(""text-cyan-450"", ""scale-110"");
+                }
+            }
+        };
+
+        // Initial setup
+        rebuildGridUI();
+    </script>
+</body>
+</html>";
+    }
+}

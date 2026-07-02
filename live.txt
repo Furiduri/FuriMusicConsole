@@ -1,0 +1,15 @@
+bpm 40
+volume 0.5
+oscillator sine
+adsr 1.6 1.85 0.15 0.85
+step 0 A4
+step 1 D5
+step 2 E5
+step 3 E4
+step 4 C4
+step 6 E5
+step 7 C5
+step 8 G5
+step 9 D5
+step 10 E5
+step 11 A4

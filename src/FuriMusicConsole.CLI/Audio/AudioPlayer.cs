@@ -20,6 +20,10 @@ public class AudioPlayer : ISampleProvider
     private float _volume = 1.0f;
     private readonly float[] _frameBuffer = new float[2];
 
+    // Fade-out ramp to avoid click/pop on pause (~5ms at 44.1kHz)
+    private const int FadeOutSamples = 220;
+    private int _fadeOutRemaining;
+
     public WaveFormat WaveFormat { get; }
 
     public float Volume
@@ -51,17 +55,20 @@ public class AudioPlayer : ISampleProvider
 
     public void Play()
     {
+        _fadeOutRemaining = 0;
         _isPlaying = true;
     }
 
     public void Pause()
     {
-        _isPlaying = false;
+        // Don't cut immediately — signal the fade-out ramp
+        _fadeOutRemaining = FadeOutSamples;
     }
 
     public void Stop()
     {
         _isPlaying = false;
+        _fadeOutRemaining = 0;
         Reset();
     }
 
@@ -78,7 +85,8 @@ public class AudioPlayer : ISampleProvider
 
     public int Read(float[] buffer, int offset, int count)
     {
-        if (!_isPlaying)
+        // Fully paused and fade-out complete — output silence
+        if (!_isPlaying && _fadeOutRemaining <= 0)
         {
             Array.Clear(buffer, offset, count);
             return count;
@@ -148,9 +156,21 @@ public class AudioPlayer : ISampleProvider
             // Read 1 frame from mixer
             _mixer.Read(_frameBuffer, 0, 2, sampleRate);
 
-            // Write to buffer with volume & envelope
-            buffer[offset + i * 2] = _frameBuffer[0] * env * _volume;
-            buffer[offset + i * 2 + 1] = _frameBuffer[1] * env * _volume;
+            // Calculate fade-out gain (linear ramp 1.0 → 0.0)
+            float fadeGain = 1.0f;
+            if (_fadeOutRemaining > 0)
+            {
+                fadeGain = (float)_fadeOutRemaining / FadeOutSamples;
+                _fadeOutRemaining--;
+                if (_fadeOutRemaining <= 0)
+                {
+                    _isPlaying = false;
+                }
+            }
+
+            // Write to buffer with volume, envelope, and fade gain
+            buffer[offset + i * 2] = _frameBuffer[0] * env * _volume * fadeGain;
+            buffer[offset + i * 2 + 1] = _frameBuffer[1] * env * _volume * fadeGain;
 
             // Increment counters
             _stepSampleCounter += 1.0;

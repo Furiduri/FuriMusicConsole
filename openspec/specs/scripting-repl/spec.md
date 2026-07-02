@@ -1,41 +1,44 @@
 # Spec: Scripting REPL (Modified)
 
 ## Intent
-Replace the interactive CLI string execution with dynamic C# compilation and execution of a whole class file (`LiveTrack.cs`) loaded into a collectible assembly context for hot-reloaded track changes.
+Adapt the existing live-compilation environment to watch a raw text file `live.txt` at the root, parse custom DSL lines to configure the synthesizer parameters, and handle legacy code or invalid lines gracefully without throwing unhandled exceptions.
 
 ## Requirements
 
-### Assembly Compilation and Dynamic Loading
-* **REQ-REP-MOD-01**: The system MUST compile the retrieved C# code from `LiveTrack.cs` using Microsoft Roslyn (`Microsoft.CodeAnalysis.CSharp`).
-* **REQ-REP-MOD-02**: The compiled assembly MUST be loaded into a custom, collectible `AssemblyLoadContext` to allow complete unloading.
-* **REQ-REP-MOD-03**: The compiler MUST target .NET 10 standards and reference required assemblies (such as the core DSP libraries).
+### File Watching and Hot Reloading
+* **REQ-REP-DSL-01**: The system MUST watch the file `live.txt` at the application root for file changes.
+* **REQ-REP-DSL-02**: Upon detecting a change, the system MUST parse the file asynchronously to avoid blocking the main audio thread.
 
-### Reflection and Execution
-* **REQ-REP-MOD-04**: The system MUST search the dynamically loaded assembly for a class named `LiveTrack`.
-* **REQ-REP-MOD-05**: The `LiveTrack` class MUST implement a parameterless constructor and expose a method with the signature `void Run(SynthScriptContext context)`.
-* **REQ-REP-MOD-06**: The system MUST instantiate `LiveTrack` and execute `Run`, passing the active `SynthScriptContext`.
+### Custom DSL Parser Directives
+* **REQ-REP-DSL-03**: The DSL parser MUST support configuring the following synthesizer parameters:
+  * `bpm <value>`: Configure tempo (beats per minute).
+  * `oscillator <type>`: Set the oscillator wave type (`sine`, `square`, `triangle`, `sawtooth`).
+  * `adsr <attack> <decay> <sustain> <release>`: Define envelope parameters.
+  * `clear`: Clear all sequence steps.
+  * `step <index> <note>`: Set note names (e.g. `A4`, `C5`) on sequencer steps (indices 0 to 15).
+* **REQ-REP-DSL-04**: Directives MUST be case-insensitive and ignore leading/trailing whitespace.
 
-### Resource Cleanup and Error Handling
-* **REQ-REP-MOD-07**: When a reload is triggered, the previous `AssemblyLoadContext` MUST be unloaded and resources garbage collected to prevent memory leaks.
-* **REQ-REP-MOD-08**: Compilation errors or runtime execution exceptions MUST be captured.
-* **REQ-REP-MOD-09**: Errors MUST be reported to the CLI visualizer without stopping audio playback or crashing the application.
+### Backward Compatibility and Exception Safety
+* **REQ-REP-DSL-05**: If the parser encounters lines that are not valid DSL directives (such as legacy C# scripts), the system MUST ignore those lines and continue parsing valid lines.
+* **REQ-REP-DSL-06**: The system MUST NOT throw unhandled exceptions due to invalid commands, format mismatches, or system file locks.
+* **REQ-REP-DSL-07**: Parsing errors MUST be captured and reported to the user-visible logger while retaining the last valid synthesizer configuration.
 
 ## Scenarios
 
-### Scenario 1: Successful Compilation and Execution of LiveTrack
-* **Given** a valid C# file containing class `LiveTrack` with `Run(SynthScriptContext context)` method
-* **When** the file is parsed and compiled
-* **Then** the compiled class MUST execute against the current synthesizer context
-* **And** the active track configuration MUST update without stopping audio playback
+### Scenario 1: Parsing Valid DSL Directives
+* **Given** the synthesizer is running with default settings
+* **When** a valid directive line `bpm 128` is written to `live.txt`
+* **Then** the system MUST update the synthesizer's BPM to 128
+* **And** the audio playback tempo MUST adjust dynamically
 
-### Scenario 2: Assembly Unloading and Memory Leak Prevention
-* **Given** an active `LiveTrack` instance is running in a collectible `AssemblyLoadContext`
-* **When** a new code update is compiled successfully
-* **Then** the previous `AssemblyLoadContext` MUST be unloaded
-* **And** all references to the old assembly MUST be released for garbage collection
+### Scenario 2: Handling Sequential Step Programming and Clear
+* **Given** a sequencer sequence containing multiple programmed notes
+* **When** `live.txt` contains `clear` followed by `step 0 A4` and `step 4 E4`
+* **Then** the sequencer MUST clear all previous notes
+* **And** the sequencer MUST program step 0 with `A4` and step 4 with `E4`
 
-### Scenario 3: Graceful Handling of Compilation Failures
-* **Given** `LiveTrack.cs` contains syntax errors
-* **When** the compilation is attempted
-* **Then** the system MUST capture the compilation diagnostics and report them to the CLI visualizer
-* **And** the currently playing track state MUST continue unmodified
+### Scenario 3: Graceful Failure on Legacy C# Code
+* **Given** a user writes legacy C# code (e.g., `var x = 12;`) or random text to `live.txt`
+* **When** the file watcher triggers a reload
+* **Then** the system MUST report parsing errors to the console output
+* **And** the synthesizer MUST continue executing the last valid state without crashing or stopping audio playback
