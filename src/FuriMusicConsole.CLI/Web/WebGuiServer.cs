@@ -151,6 +151,18 @@ public class WebGuiServer
             {
                 HandlePostState(request, response);
             }
+            else if (method == "POST" && path == "/api/import")
+            {
+                HandleImport(request, response);
+            }
+            else if (method == "GET" && path == "/api/export")
+            {
+                HandleExport(request, response);
+            }
+            else if (method == "POST" && path == "/api/grid/trigger")
+            {
+                HandleGridTrigger(request, response);
+            }
             else
             {
                 response.StatusCode = 404;
@@ -257,14 +269,16 @@ public class WebGuiServer
             }
             if (root.TryGetProperty("steps", out var stepsProp) && stepsProp.ValueKind == JsonValueKind.Array)
             {
+                int targetLen = stepsProp.GetArrayLength();
+                if (targetLen > _sequencer.Steps.Length)
+                {
+                    _sequencer.Resize(targetLen);
+                }
                 Array.Clear(_sequencer.Steps, 0, _sequencer.Steps.Length);
                 int idx = 0;
                 foreach (var item in stepsProp.EnumerateArray())
                 {
-                    if (idx < _sequencer.Steps.Length)
-                    {
-                        _sequencer.Steps[idx] = item.ValueKind == JsonValueKind.Null ? null : item.GetString();
-                    }
+                    _sequencer.Steps[idx] = item.ValueKind == JsonValueKind.Null ? null : item.GetString();
                     idx++;
                 }
             }
@@ -494,6 +508,16 @@ public class WebGuiServer
 
             <!-- Grid Sequencer and Macros -->
             <div class=""lg:col-span-3 flex flex-col gap-6"">
+                <!-- Sound Bank & Modifiers Grid -->
+                <div class=""glass p-6 rounded-2xl shadow-lg"">
+                    <h2 class=""text-xl font-bold text-slate-200 mb-4 flex items-center gap-2"">
+                        <span>🎵</span> Sound Bank & Modifier Grid
+                    </h2>
+                    <div id=""sound-bank-grid"" class=""flex flex-col gap-2"">
+                        <!-- JS will inject rows here -->
+                    </div>
+                </div>
+
                 <!-- Text-to-Sound Macro -->
                 <div class=""glass p-6 rounded-2xl shadow-lg flex gap-4 items-center"">
                     <div class=""flex-1"">
@@ -506,6 +530,12 @@ public class WebGuiServer
                     </button>
                     <button id=""btnClear"" class=""self-end bg-slate-900 border border-white/10 hover:bg-slate-800 px-4 py-2 rounded-lg text-sm font-bold uppercase transition"">
                         Clear
+                    </button>
+                    <button id=""btnExportWav"" class=""self-end bg-slate-900 border border-white/10 hover:bg-slate-800 px-4 py-2 rounded-lg text-sm font-bold uppercase transition"">
+                        Export WAV
+                    </button>
+                    <button id=""btnExportDsl"" class=""self-end bg-slate-900 border border-white/10 hover:bg-slate-800 px-4 py-2 rounded-lg text-sm font-bold uppercase transition"">
+                        Export DSL
                     </button>
                 </div>
 
@@ -726,10 +756,283 @@ public class WebGuiServer
             }
         };
 
+        // Sound bank UI builder
+        const bankContainer = document.getElementById(""sound-bank-grid"");
+        
+        function uploadFile(file, slotIdx) {
+            fetch(`/api/import?slot=${slotIdx}&filename=${encodeURIComponent(file.name)}`, {
+                method: ""POST"",
+                body: file
+            })
+            .then(r => r.json())
+            .then(data => {
+                if (data.status === ""ok"") {
+                    alert(`Slot ${slotIdx} imported successfully!`);
+                } else {
+                    alert(""Import failed: "" + data.error);
+                }
+            })
+            .catch(err => alert(""Import error: "" + err));
+        }
+
+        function triggerSlot(slotIdx, modifier) {
+            fetch(""/api/grid/trigger"", {
+                method: ""POST"",
+                headers: { ""Content-Type"": ""application/json"" },
+                body: JSON.stringify({ slot: slotIdx, modifier: modifier })
+            }).catch(err => console.error(""Trigger failed:"", err));
+        }
+
+        function rebuildBankUI() {
+            bankContainer.innerHTML = '';
+            for (let i = 0; i < 8; i++) {
+                const row = document.createElement(""div"");
+                row.className = ""flex flex-wrap items-center gap-2 p-2 bg-slate-900/60 rounded-lg border border-white/5"";
+                
+                const label = document.createElement(""div"");
+                label.className = ""w-16 text-xs font-mono font-bold text-slate-400"";
+                label.textContent = `Slot ${i}`;
+                row.appendChild(label);
+
+                // Hidden file input
+                const fileInput = document.createElement(""input"");
+                fileInput.type = ""file"";
+                fileInput.className = ""hidden"";
+                fileInput.id = `file-input-${i}`;
+                fileInput.accept = "".txt,.wav"";
+                fileInput.addEventListener(""change"", (e) => {
+                    const file = e.target.files[0];
+                    if (file) {
+                        uploadFile(file, i);
+                    }
+                });
+                row.appendChild(fileInput);
+
+                const uploadBtn = document.createElement(""button"");
+                uploadBtn.className = ""px-3 py-1 bg-slate-800 hover:bg-slate-700 text-xs font-bold rounded uppercase transition text-slate-300"";
+                uploadBtn.textContent = ""Import"";
+                uploadBtn.addEventListener(""click"", () => fileInput.click());
+                row.appendChild(uploadBtn);
+
+                // Modifier buttons
+                const modifiers = [""none"", ""reverse"", ""pitchup"", ""pitchdown"", ""highpass""];
+                const modLabels = [""Original"", ""Reverse"", ""Pitch Up"", ""Pitch Down"", ""High Pass""];
+                
+                modifiers.forEach((mod, modIdx) => {
+                    const btn = document.createElement(""button"");
+                    btn.className = ""px-3 py-1 bg-purple-900/40 hover:bg-purple-800/80 text-xs font-semibold rounded transition text-purple-200 border border-purple-800/50"";
+                    btn.textContent = modLabels[modIdx];
+                    btn.addEventListener(""click"", () => {
+                        triggerSlot(i, mod);
+                    });
+                    row.appendChild(btn);
+                });
+
+                bankContainer.appendChild(row);
+            }
+        }
+
+        // Export bindings
+        document.getElementById(""btnExportWav"").addEventListener(""click"", () => {
+            window.location.href = ""/api/export?type=wav"";
+        });
+        document.getElementById(""btnExportDsl"").addEventListener(""click"", () => {
+            window.location.href = ""/api/export?type=dsl"";
+        });
+
         // Initial setup
         rebuildGridUI();
+        rebuildBankUI();
     </script>
 </body>
 </html>";
+    }
+
+    private void HandleImport(HttpListenerRequest request, HttpListenerResponse response)
+    {
+        string? slotStr = request.QueryString["slot"];
+        string? filename = request.QueryString["filename"];
+
+        if (string.IsNullOrEmpty(slotStr) || !int.TryParse(slotStr, out int slotIdx) || slotIdx < 0 || slotIdx >= 16)
+        {
+            SendJsonError(response, "Invalid slot index");
+            return;
+        }
+
+        try
+        {
+            using var ms = new MemoryStream();
+            request.InputStream.CopyTo(ms);
+            byte[] data = ms.ToArray();
+
+            bool isWav = filename?.EndsWith(".wav", StringComparison.OrdinalIgnoreCase) ?? false;
+            
+            if (isWav)
+            {
+                var samples = FuriMusicConsole.Core.IO.WavImporter.Import(data);
+                var slot = new SoundSlot(samples, 44100, 2);
+                _audioPlayer.SetSlot(slotIdx, slot);
+
+                SendJsonOk(response);
+            }
+            else
+            {
+                string dslText = Encoding.UTF8.GetString(data);
+                int depth = FuriMusicConsole.Core.DSL.DslParser.GetNestingDepth(
+                    dslText,
+                    idx => _audioPlayer.GetSlot(idx).DslContent,
+                    path => {
+                        try { return File.ReadAllText(path); } catch { return null; }
+                    },
+                    new HashSet<string>()
+                );
+
+                if (depth > 3)
+                {
+                    SendJsonError(response, $"Nesting depth {depth} exceeds the maximum limit of 3.");
+                    return;
+                }
+
+                var slot = new SoundSlot(dslText);
+                _audioPlayer.SetSlot(slotIdx, slot);
+
+                SendJsonOk(response);
+            }
+        }
+        catch (Exception ex)
+        {
+            SendJsonError(response, ex.Message);
+        }
+    }
+
+    private void HandleExport(HttpListenerRequest request, HttpListenerResponse response)
+    {
+        string? type = request.QueryString["type"]?.ToLowerInvariant();
+        if (type == "wav")
+        {
+            string tempFile = Path.Combine(Directory.GetCurrentDirectory(), "temp_export.wav");
+            try
+            {
+                FuriMusicConsole.Core.IO.WavExporter.Export(tempFile, _mixer, 4.0, FuriMusicConsole.Core.IO.WavBitDepth.Bits16);
+                byte[] wavBytes = File.ReadAllBytes(tempFile);
+                File.Delete(tempFile);
+
+                response.StatusCode = 200;
+                response.ContentType = "audio/wav";
+                response.Headers.Add("Content-Disposition", "attachment; filename=\"export.wav\"");
+                response.ContentLength64 = wavBytes.Length;
+                response.OutputStream.Write(wavBytes);
+                response.Close();
+            }
+            catch (Exception ex)
+            {
+                SendJsonError(response, "Export failed: " + ex.Message);
+            }
+        }
+        else
+        {
+            var sb = new StringBuilder();
+            sb.AppendLine($"bpm {_sequencer.BPM.ToString(System.Globalization.CultureInfo.InvariantCulture)}");
+            sb.AppendLine($"volume {_audioPlayer.Volume.ToString(System.Globalization.CultureInfo.InvariantCulture)}");
+            if (_mixer.Voices.Count > 0)
+            {
+                var oscType = _mixer.Voices[0].GetType().Name.Replace("Oscillator", "").ToLowerInvariant();
+                sb.AppendLine($"oscillator {oscType}");
+            }
+            sb.AppendLine($"adsr {_envelope.AttackTime.ToString(System.Globalization.CultureInfo.InvariantCulture)} {_envelope.DecayTime.ToString(System.Globalization.CultureInfo.InvariantCulture)} {_envelope.SustainLevel.ToString(System.Globalization.CultureInfo.InvariantCulture)} {_envelope.ReleaseTime.ToString(System.Globalization.CultureInfo.InvariantCulture)}");
+            for (int i = 0; i < _sequencer.Steps.Length; i++)
+            {
+                if (!string.IsNullOrEmpty(_sequencer.Steps[i]))
+                {
+                    sb.AppendLine($"step {i} {_sequencer.Steps[i]}");
+                }
+            }
+
+            byte[] dslBytes = Encoding.UTF8.GetBytes(sb.ToString());
+            response.StatusCode = 200;
+            response.ContentType = "text/plain";
+            response.Headers.Add("Content-Disposition", "attachment; filename=\"sequence.txt\"");
+            response.ContentLength64 = dslBytes.Length;
+            response.OutputStream.Write(dslBytes);
+            response.Close();
+        }
+    }
+
+    private void HandleGridTrigger(HttpListenerRequest request, HttpListenerResponse response)
+    {
+        try
+        {
+            using var reader = new StreamReader(request.InputStream, request.ContentEncoding ?? Encoding.UTF8);
+            var body = reader.ReadToEnd();
+
+            using var doc = JsonDocument.Parse(body);
+            var root = doc.RootElement;
+
+            if (root.TryGetProperty("slot", out var slotProp) && root.TryGetProperty("modifier", out var modProp))
+            {
+                int slotIdx = slotProp.GetInt32();
+                string modifier = modProp.GetString()?.ToLowerInvariant() ?? "none";
+
+                var slot = _audioPlayer.GetSlot(slotIdx);
+                
+                float speed = 1.0f;
+                bool reverse = false;
+                bool highPass = false;
+
+                if (modifier == "reverse" || modifier == "rev") reverse = true;
+                else if (modifier == "pitchup" || modifier == "up") speed = 1.5f;
+                else if (modifier == "pitchdown" || modifier == "down") speed = 0.5f;
+                else if (modifier == "highpass" || modifier == "hp" || modifier == "hpf") highPass = true;
+
+                if (slot.Type == SoundSlotType.Wav && slot.WavBuffer != null)
+                {
+                    _mixer.TriggerSample(slot.WavBuffer, speed, reverse, highPass);
+                }
+                else if (slot.Type == SoundSlotType.Dsl && slot.DslContent != null)
+                {
+                    var parsed = FuriMusicConsole.Core.DSL.DslParser.Parse(slot.DslContent);
+                    if (parsed.Success)
+                    {
+                        _mixer.TriggerNested(parsed, _sequencer.BPM, speed, reverse, highPass, (dir, pbpm, lvl) => _audioPlayer.TriggerNested(dir, pbpm, lvl), 1, $"Slot {slotIdx}");
+                    }
+                }
+
+                SendJsonOk(response);
+            }
+            else
+            {
+                SendJsonError(response, "Missing slot or modifier parameter");
+            }
+        }
+        catch (Exception ex)
+        {
+            SendJsonError(response, ex.Message);
+        }
+    }
+
+    private void SendJsonOk(HttpListenerResponse response)
+    {
+        try
+        {
+            response.StatusCode = 200;
+            response.ContentType = "application/json";
+            byte[] bytes = Encoding.UTF8.GetBytes("{\"status\":\"ok\"}");
+            response.OutputStream.Write(bytes);
+            response.Close();
+        }
+        catch { }
+    }
+
+    private void SendJsonError(HttpListenerResponse response, string message)
+    {
+        try
+        {
+            response.StatusCode = 400;
+            response.ContentType = "application/json";
+            byte[] bytes = Encoding.UTF8.GetBytes($"{{\"status\":\"error\",\"error\":\"{message}\"}}");
+            response.OutputStream.Write(bytes);
+            response.Close();
+        }
+        catch { }
     }
 }

@@ -1,0 +1,4 @@
+bpm 69
+oscillator triangle
+adsr 0.05 0.1 0.7 0.2
+mml t69>gl8<bab4>cdc4<ab4c-c<b4bb+b4b>cdedc<b4bb+b4bb+b4b>cdedc<a4aba4aba4ab>cdc<ba4.gb2b1b4bb+b4bb+b4b>cdedc<b4bb+b4bb+b4b>cdedc<a4aba4aba4ab>cdc<ba4.gl2bb1>bb

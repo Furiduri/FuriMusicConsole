@@ -7,24 +7,37 @@ namespace FuriMusicConsole.CLI.Audio;
 
 public class AudioPlayer : ISampleProvider
 {
+    public static string? LastTriggeredFile { get; set; }
     private readonly Sequencer _sequencer;
     private readonly Mixer _mixer;
     private readonly AdsrEnvelope _envelope;
     private bool _isPlaying;
+    private bool _noteIsTriggered;
     private double _stepSampleCounter;
     private int _currentStepIndex;
     private double _noteTriggerTime;
     private double _noteReleaseTime;
-    private bool _noteIsTriggered;
-    private double _currentSampleTime;
-    private float _volume = 1.0f;
-    private readonly float[] _frameBuffer = new float[2];
-
-    // Fade-out ramp to avoid click/pop on pause (~5ms at 44.1kHz)
     private const int FadeOutSamples = 220;
     private int _fadeOutRemaining;
 
+    private readonly SoundSlot[] _slots = new SoundSlot[16];
+
+    public SoundSlot GetSlot(int index)
+    {
+        if (index < 0 || index >= _slots.Length) return new SoundSlot();
+        return System.Threading.Volatile.Read(ref _slots[index]);
+    }
+
+    public void SetSlot(int index, SoundSlot slot)
+    {
+        if (index < 0 || index >= _slots.Length) return;
+        System.Threading.Volatile.Write(ref _slots[index], slot);
+    }
+
     public WaveFormat WaveFormat { get; }
+    private float _volume = 1.0f;
+    private double _currentSampleTime;
+    private readonly float[] _frameBuffer = new float[2];
 
     public float Volume
     {
@@ -44,6 +57,11 @@ public class AudioPlayer : ISampleProvider
         // Use 44.1kHz stereo format
         WaveFormat = WaveFormat.CreateIeeeFloatWaveFormat(44100, 2);
         
+        for (int i = 0; i < _slots.Length; i++)
+        {
+            _slots[i] = new SoundSlot();
+        }
+
         // Initialize default voice if mixer is empty
         if (_mixer.Voices.Count == 0)
         {
@@ -117,23 +135,31 @@ public class AudioPlayer : ISampleProvider
                 string? note = _sequencer.Steps[_currentStepIndex];
                 if (!string.IsNullOrEmpty(note))
                 {
-                    try
+                    if (note.StartsWith("slot(", StringComparison.OrdinalIgnoreCase) || note.StartsWith("file(", StringComparison.OrdinalIgnoreCase))
                     {
-                        int midiNote = NoteConverter.ParseNoteName(note);
-                        double freq = NoteConverter.NoteToFrequency(midiNote);
-                        
-                        foreach (var voice in _mixer.Voices)
-                        {
-                            voice.Frequency = (float)freq;
-                        }
-                        
-                        _noteTriggerTime = _currentSampleTime;
-                        _noteIsTriggered = true;
-                    }
-                    catch
-                    {
-                        // Silence on parse error
+                        TriggerNested(note, _sequencer.BPM, 1);
                         _noteIsTriggered = false;
+                    }
+                    else
+                    {
+                        try
+                        {
+                            int midiNote = NoteConverter.ParseNoteName(note);
+                            double freq = NoteConverter.NoteToFrequency(midiNote);
+                            
+                            foreach (var voice in _mixer.Voices)
+                            {
+                                voice.Frequency = (float)freq;
+                            }
+                            
+                            _noteTriggerTime = _currentSampleTime;
+                            _noteIsTriggered = true;
+                        }
+                        catch
+                        {
+                            // Silence on parse error
+                            _noteIsTriggered = false;
+                        }
                     }
                 }
                 else
@@ -153,8 +179,8 @@ public class AudioPlayer : ISampleProvider
                 _noteIsTriggered
             );
 
-            // Read 1 frame from mixer
-            _mixer.Read(_frameBuffer, 0, 2, sampleRate);
+            // Read 1 frame from mixer, passing the master voice envelope
+            _mixer.Read(_frameBuffer, 0, 2, sampleRate, env);
 
             // Calculate fade-out gain (linear ramp 1.0 → 0.0)
             float fadeGain = 1.0f;
@@ -167,10 +193,14 @@ public class AudioPlayer : ISampleProvider
                     _isPlaying = false;
                 }
             }
+            else if (!_isPlaying)
+            {
+                fadeGain = 0.0f;
+            }
 
-            // Write to buffer with volume, envelope, and fade gain
-            buffer[offset + i * 2] = _frameBuffer[0] * env * _volume * fadeGain;
-            buffer[offset + i * 2 + 1] = _frameBuffer[1] * env * _volume * fadeGain;
+            // Write to buffer with volume and fade gain (envelope is already applied to master voices)
+            buffer[offset + i * 2] = _frameBuffer[0] * _volume * fadeGain;
+            buffer[offset + i * 2 + 1] = _frameBuffer[1] * _volume * fadeGain;
 
             // Increment counters
             _stepSampleCounter += 1.0;
@@ -178,5 +208,177 @@ public class AudioPlayer : ISampleProvider
         }
 
         return count;
+    }
+
+    public void TriggerNested(string directive, double parentBpm, int currentNestingLevel)
+    {
+        if (currentNestingLevel >= 3)
+        {
+            return;
+        }
+
+        bool isSlot = directive.StartsWith("slot(", StringComparison.OrdinalIgnoreCase);
+        bool isFile = directive.StartsWith("file(", StringComparison.OrdinalIgnoreCase);
+
+        int startIdx = 5;
+        int endIdx = directive.LastIndexOf(')');
+        if (endIdx <= startIdx) return;
+
+        string inner = directive.Substring(startIdx, endIdx - startIdx);
+        var parts = inner.Split(',');
+
+        string target = parts[0].Trim();
+        float speed = 1.0f;
+        bool reverse = false;
+        bool highPass = false;
+
+        for (int i = 1; i < parts.Length; i++)
+        {
+            string modifier = parts[i].Trim().ToLowerInvariant();
+            if (modifier == "reverse" || modifier == "rev")
+            {
+                reverse = true;
+            }
+            else if (modifier == "highpass" || modifier == "hp" || modifier == "hpf")
+            {
+                highPass = true;
+            }
+            else if (modifier == "pitchup" || modifier == "up")
+            {
+                speed = 1.5f;
+            }
+            else if (modifier == "pitchdown" || modifier == "down")
+            {
+                speed = 0.5f;
+            }
+            else if (modifier.StartsWith("speed:", StringComparison.Ordinal) || modifier.StartsWith("speed=", StringComparison.Ordinal))
+            {
+                if (float.TryParse(modifier.Substring(6), out float s)) speed = s;
+            }
+        }
+
+        if (isSlot)
+        {
+            if (int.TryParse(target, out int slotIdx))
+            {
+                var slot = GetSlot(slotIdx);
+                TriggerSlot(slot, parentBpm, speed, reverse, highPass, currentNestingLevel, $"Slot {slotIdx}");
+            }
+        }
+        else if (isFile)
+        {
+            try
+            {
+                string resolvedPath = Path.Combine(Directory.GetCurrentDirectory(), target);
+                if (!File.Exists(resolvedPath))
+                {
+                    resolvedPath = target;
+                }
+
+                if (File.Exists(resolvedPath))
+                {
+                    string ext = Path.GetExtension(resolvedPath).ToLowerInvariant();
+                    string fileName = Path.GetFileName(resolvedPath);
+                    if (ext == ".wav")
+                    {
+                        var wavBytes = File.ReadAllBytes(resolvedPath);
+                        var samples = FuriMusicConsole.Core.IO.WavImporter.Import(wavBytes);
+                        var slot = new SoundSlot(samples, 44100, 2);
+                        TriggerSlot(slot, parentBpm, speed, reverse, highPass, currentNestingLevel, fileName);
+                    }
+                    else
+                    {
+                        string dslText = File.ReadAllText(resolvedPath);
+                        var slot = new SoundSlot(dslText);
+                        TriggerSlot(slot, parentBpm, speed, reverse, highPass, currentNestingLevel, fileName);
+                    }
+                }
+            }
+            catch
+            {
+                // Ignore in real-time loop
+            }
+        }
+    }
+
+    private void TriggerSlot(SoundSlot slot, double parentBpm, float speed, bool reverse, bool highPass, int currentNestingLevel, string identifier)
+    {
+        LastTriggeredFile = identifier;
+        if (slot.Type == SoundSlotType.Wav && slot.WavBuffer != null)
+        {
+            _mixer.TriggerSample(slot.WavBuffer, speed, reverse, highPass);
+        }
+        else if (slot.Type == SoundSlotType.Dsl && slot.DslContent != null)
+        {
+            var parsed = FuriMusicConsole.Core.DSL.DslParser.Parse(slot.DslContent);
+            if (parsed.Success)
+            {
+                string adsrStr = parsed.Adsr != null ? $"A:{parsed.Adsr.Attack:F2} D:{parsed.Adsr.Decay:F2} S:{parsed.Adsr.Sustain:F2} R:{parsed.Adsr.Release:F2}" : "Default";
+                string oscStr = parsed.OscillatorType ?? "sine";
+                LastTriggeredFile = $"{identifier} ({oscStr}, {adsrStr})";
+                _mixer.TriggerNested(parsed, parentBpm, speed, reverse, highPass, (dir, pbpm, lvl) => TriggerNested(dir, pbpm, lvl), currentNestingLevel + 1, identifier);
+            }
+        }
+    }
+
+    public string ActiveTimelineName
+    {
+        get
+        {
+            for (int i = _mixer.NestedPlayers.Length - 1; i >= 0; i--)
+            {
+                var player = _mixer.NestedPlayers[i];
+                if (player.IsActive && !string.IsNullOrEmpty(player.Identifier))
+                {
+                    return player.Identifier;
+                }
+            }
+            return "Master";
+        }
+    }
+
+    public string? ActiveNestedNote
+    {
+        get
+        {
+            for (int i = _mixer.NestedPlayers.Length - 1; i >= 0; i--)
+            {
+                var player = _mixer.NestedPlayers[i];
+                if (player.IsActive)
+                {
+                    return player.LastNote;
+                }
+            }
+            return null;
+        }
+    }
+
+    public int ActiveTimelineStepIndex
+    {
+        get
+        {
+            for (int i = _mixer.NestedPlayers.Length - 1; i >= 0; i--)
+            {
+                var player = _mixer.NestedPlayers[i];
+                if (player.IsActive)
+                {
+                    return player.CurrentStepIndex;
+                }
+            }
+            return _currentStepIndex;
+        }
+    }
+
+    public string?[] GetActiveTimelineSteps()
+    {
+        for (int i = _mixer.NestedPlayers.Length - 1; i >= 0; i--)
+        {
+            var player = _mixer.NestedPlayers[i];
+            if (player.IsActive)
+            {
+                return player.GetStepsArray();
+            }
+        }
+        return _sequencer.Steps;
     }
 }

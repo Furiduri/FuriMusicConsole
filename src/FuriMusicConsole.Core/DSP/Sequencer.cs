@@ -9,8 +9,16 @@ public class Sequencer
     public int StepsPerBeat { get; set; } = 4;
     public double SampleRate { get; set; } = 44100.0;
 
-    // Steps array stores note names (e.g. "C4", "D#4") or null/empty for rests
-    public string?[] Steps { get; } = new string?[16];
+    private string?[] _steps = new string?[16];
+    public string?[] Steps => _steps;
+
+    public void Resize(int newSize)
+    {
+        if (newSize > _steps.Length)
+        {
+            Array.Resize(ref _steps, newSize);
+        }
+    }
 
     public double GetStepDurationInSamples()
     {

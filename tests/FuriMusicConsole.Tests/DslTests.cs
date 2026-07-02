@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using FuriMusicConsole.Core.DSL;
+using FuriMusicConsole.Core.DSP;
 using Xunit;
 
 namespace FuriMusicConsole.Tests;
@@ -150,5 +151,263 @@ public class DslTests
         Assert.True(result.Success);
         // Step 0 must have the overwritten note 'G5'
         Assert.Equal("G5", result.StepUpdates[0]);
+    }
+    [Fact]
+    public void GetNestingDepth_SimpleDsl_ReturnsOne()
+    {
+        var dsl = "bpm 120\nstep 0 A4";
+        int depth = DslParser.GetNestingDepth(dsl, _ => null, _ => null, new HashSet<string>());
+        Assert.Equal(1, depth);
+    }
+
+    [Fact]
+    public void GetNestingDepth_TwoLevels_ReturnsTwo()
+    {
+        var parentDsl = "step 0 slot(1)";
+        var childDsl = "step 0 A4";
+
+        int depth = DslParser.GetNestingDepth(
+            parentDsl,
+            idx => idx == 1 ? childDsl : null,
+            _ => null,
+            new HashSet<string>()
+        );
+
+        Assert.Equal(2, depth);
+    }
+
+    [Fact]
+    public void GetNestingDepth_ThreeLevels_ReturnsThree()
+    {
+        var dsl1 = "step 0 slot(2)";
+        var dsl2 = "step 0 file(child.txt)";
+        var dsl3 = "step 0 A4";
+
+        int depth = DslParser.GetNestingDepth(
+            dsl1,
+            idx => idx == 2 ? dsl2 : null,
+            path => path == "child.txt" ? dsl3 : null,
+            new HashSet<string>()
+        );
+
+        Assert.Equal(3, depth);
+    }
+
+    [Fact]
+    public void GetNestingDepth_FourLevels_ReturnsFour()
+    {
+        var dsl1 = "step 0 slot(2)";
+        var dsl2 = "step 0 slot(3)";
+        var dsl3 = "step 0 slot(4)";
+        var dsl4 = "step 0 A4";
+
+        int depth = DslParser.GetNestingDepth(
+            dsl1,
+            idx => {
+                if (idx == 2) return dsl2;
+                if (idx == 3) return dsl3;
+                if (idx == 4) return dsl4;
+                return null;
+            },
+            _ => null,
+            new HashSet<string>()
+        );
+
+        Assert.Equal(4, depth);
+    }
+
+    [Fact]
+    public void GetNestingDepth_CircularDependency_BreaksCycleAndDoesNotInfiniteLoop()
+    {
+        var dsl1 = "step 0 slot(1)";
+        var dsl2 = "step 0 slot(0)";
+
+        int depth = DslParser.GetNestingDepth(
+            dsl1,
+            idx => {
+                if (idx == 1) return dsl2;
+                if (idx == 0) return dsl1;
+                return null;
+            },
+            _ => null,
+            new HashSet<string>()
+        );
+
+        // Circular loop detected, should stop traversing
+        Assert.True(depth <= 3);
+    }
+
+    [Fact]
+    public void Parse_BTxtAndCTxt_Succeeds()
+    {
+        string bPath = "../../../B.txt";
+        string cPath = "../../../C.txt";
+        if (System.IO.File.Exists(bPath) && System.IO.File.Exists(cPath))
+        {
+            var resultB = DslParser.Parse(System.IO.File.ReadAllText(bPath));
+            var resultC = DslParser.Parse(System.IO.File.ReadAllText(cPath));
+            Assert.True(resultB.Success);
+            Assert.Empty(resultB.Errors);
+            Assert.True(resultC.Success);
+            Assert.Empty(resultC.Errors);
+        }
+    }
+
+    [Fact]
+    public void Play_B_ProducesAudio()
+    {
+        string bPath = "../../../B.txt";
+        if (System.IO.File.Exists(bPath))
+        {
+            var parsed = DslParser.Parse(System.IO.File.ReadAllText(bPath));
+            Assert.True(parsed.Success);
+            
+            var player = new NestedSequencerPlayer();
+            player.Trigger(parsed, 120.0, 1.0f, false, false, (_, _, _) => {}, 1, "B.txt");
+            Assert.True(player.IsActive);
+            
+            float[] buffer = new float[2048];
+            player.Read(buffer, 0, buffer.Length, 44100.0);
+            
+            bool hasAudio = false;
+            foreach (float s in buffer)
+            {
+                if (Math.Abs(s) > 0.0001f)
+                {
+                    hasAudio = true;
+                    break;
+                }
+            }
+            Assert.True(hasAudio, "B.txt should produce non-zero audio samples!");
+        }
+    }
+
+    [Fact]
+    public void Play_C_ProducesAudio()
+    {
+        string cPath = "../../../C.txt";
+        if (System.IO.File.Exists(cPath))
+        {
+            var parsed = DslParser.Parse(System.IO.File.ReadAllText(cPath));
+            Assert.True(parsed.Success);
+            
+            var player = new NestedSequencerPlayer();
+            player.Trigger(parsed, 69.0, 1.0f, false, false, (_, _, _) => {}, 1, "C.txt");
+            Assert.True(player.IsActive);
+            
+            float[] buffer = new float[2048];
+            int loopCount = 0;
+            bool hasAudio = false;
+            float maxSampleVal = 0.0f;
+            while (player.IsActive && loopCount < 1000)
+            {
+                player.Read(buffer, 0, buffer.Length, 44100.0);
+                foreach (float s in buffer)
+                {
+                    float absS = Math.Abs(s);
+                    if (absS > maxSampleVal)
+                    {
+                        maxSampleVal = absS;
+                    }
+                    if (absS > 0.0001f)
+                    {
+                        hasAudio = true;
+                    }
+                }
+                loopCount++;
+            }
+            Assert.True(hasAudio, "C.txt should produce non-zero audio samples!");
+            Assert.True(maxSampleVal > 0.1f, $"Max sample value generated was too quiet: {maxSampleVal}");
+        }
+    }
+
+    [Fact]
+    public void Test_C_Parsing_Details()
+    {
+        string cPath = "../../../C.txt";
+        if (System.IO.File.Exists(cPath))
+        {
+            var parsed = DslParser.Parse(System.IO.File.ReadAllText(cPath));
+            Assert.True(parsed.Success);
+            foreach (var kvp in parsed.StepUpdates)
+            {
+                if (kvp.Value != null)
+                {
+                    if (!kvp.Value.StartsWith("slot(") && !kvp.Value.StartsWith("file("))
+                    {
+                        int midiNote = FuriMusicConsole.Core.Theory.NoteConverter.ParseNoteName(kvp.Value);
+                        Assert.True(midiNote >= 0 && midiNote <= 127);
+                    }
+                }
+            }
+        }
+    }
+
+    [Fact]
+    public void Parse_MmlDirective_Succeeds()
+    {
+        var input = "bpm 120\nmml o4 l4 c d e f g r a b";
+        var result = DslParser.Parse(input);
+        Assert.True(result.Success);
+        Assert.Equal(120.0, result.Bpm);
+        Assert.Equal("C4", result.StepUpdates[0]);
+        Assert.Equal("D4", result.StepUpdates[4]);
+        Assert.Equal("E4", result.StepUpdates[8]);
+        Assert.Equal("F4", result.StepUpdates[12]);
+        Assert.Equal("G4", result.StepUpdates[16]);
+        Assert.Null(result.StepUpdates[20]);
+        Assert.Equal("A4", result.StepUpdates[24]);
+        Assert.Equal("B4", result.StepUpdates[28]);
+    }
+
+    [Fact]
+    public void Parse_MmlDirective_SupportsNesting()
+    {
+        var input = "mml o4 l4 c file(B.txt) g";
+        var result = DslParser.Parse(input);
+        Assert.True(result.Success);
+        Assert.Equal("C4", result.StepUpdates[0]);
+        Assert.Equal("file(B.txt)", result.StepUpdates[4]);
+        Assert.Equal("G4", result.StepUpdates[8]);
+    }
+
+    [Fact]
+    public void Play_C2_ProducesAudio()
+    {
+        string c2Path = "../../../C2.txt";
+        if (System.IO.File.Exists(c2Path))
+        {
+            var parsed = DslParser.Parse(System.IO.File.ReadAllText(c2Path));
+            Assert.True(parsed.Success);
+            Assert.Empty(parsed.Errors);
+            
+            var player = new NestedSequencerPlayer();
+            player.Trigger(parsed, 69.0, 1.0f, false, false, (_, _, _) => {}, 1, "C2.txt");
+            Assert.True(player.IsActive);
+            
+            float[] buffer = new float[2048];
+            player.Read(buffer, 0, buffer.Length, 44100.0);
+            
+            bool hasAudio = false;
+            foreach (float s in buffer)
+            {
+                if (Math.Abs(s) > 0.0001f)
+                {
+                    hasAudio = true;
+                    break;
+                }
+            }
+            Assert.True(hasAudio, "C2.txt should produce non-zero audio samples!");
+        }
+    }
+
+    [Fact]
+    public void Parse_MmlFlatAndTie_Succeeds()
+    {
+        var input = "mml o4 l4 c- & d";
+        var result = DslParser.Parse(input);
+        Assert.True(result.Success);
+        Assert.Equal("Cb4", result.StepUpdates[0]);
+        Assert.Equal("D4", result.StepUpdates[4]);
     }
 }

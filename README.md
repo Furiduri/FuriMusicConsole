@@ -1,6 +1,6 @@
-# FuriMusicConsole: Program Your Music in C#
+# FuriMusicConsole: Program Your Music in Real-Time
 
-FuriMusicConsole is a lightweight, high-performance .NET 10 console-based music synthesizer. It allows developers to create, live-code, and synthesize electronic beats and sounds in real time using C# hot-reloading, interactive visual timelines (Spectre.Console), and Windows low-latency playback (NAudio) with automatic headless/silent driver fallback.
+FuriMusicConsole is a lightweight, high-performance .NET 10 console-based music synthesizer. It allows developers to create, live-code, and synthesize electronic beats and sounds in real time using a custom DSL text file (`live.txt`), an embedded Web GUI, and Windows low-latency playback (NAudio) with automatic headless/silent driver fallback.
 
 ---
 
@@ -12,18 +12,22 @@ To get the synthesizer running and hear your first loop:
    ```bash
    dotnet build bootstrap-music-synthesizer.slnx
    ```
-2. **Run the CLI visualizer:**
+2. **Run the CLI visualizer & web server:**
    ```bash
    dotnet run --project src/FuriMusicConsole.CLI
    ```
 3. **Play the sequence:**
    Press the **Spacebar** in your console window. The playhead cursor (`●`) will start moving on the grid.
-4. **Live edit the music:**
-   Open the [LiveTrack.cs](file:///c:/Repos/FuriMusicConsole/LiveTrack.cs) file in your IDE (VS Code, Rider, or Visual Studio). Change the BPM or oscillator settings:
-   ```csharp
-   context.Bpm = 140;
+4. **Access the Web GUI:**
+   Open [http://localhost:5080/](http://localhost:5080/) in your web browser. You'll see a premium glassmorphic dark-mode step sequencer and synth control dashboard.
+5. **Live edit the music:**
+   Open the [live.txt](file:///c:/Repos/FuriMusicConsole/live.txt) file in the root of the repository. Change parameters or note sequences. For example:
+   ```text
+   bpm 128
+   oscillator triangle
+   text: Hello World
    ```
-   Save the file (`Ctrl + S`). The CLI console will automatically detect, recompile, and hot-swap the sound engine in real time without audio glitches!
+   Save the file. The console and Web GUI will automatically sync in real-time without audio glitches!
 
 ---
 
@@ -31,11 +35,10 @@ To get the synthesizer running and hear your first loop:
 
 | Component | Location / Project | Responsibility | Key Technologies |
 | :--- | :--- | :--- | :--- |
-| **`LiveTrack`** | [LiveTrack.csproj](file:///c:/Repos/FuriMusicConsole/LiveTrack.csproj) (Root) | Holds the active live-coding script. Used by IDEs to provide full autocomplete. | C# 10 |
-| **`FuriMusicConsole.Core`** | `src/FuriMusicConsole.Core` | Decoupled DSP engine, music theory math, and WAV offline file writer. | C# 10 |
-| **`FuriMusicConsole.Scripting`** | `src/FuriMusicConsole.Scripting` | Compiles and executes C# files dynamically in a collectible `AssemblyLoadContext`. | Roslyn, System.Reflection |
-| **`FuriMusicConsole.CLI`** | `src/FuriMusicConsole.CLI` | Non-blocking 10 FPS UI, keyboard polling, and NAudio driver playback. | NAudio, Spectre.Console |
-| **`FuriMusicConsole.Tests`** | `tests/FuriMusicConsole.Tests` | xUnit suite containing 66 unit tests validating the DSP math, scripting, and hot-reload. | xUnit, Strict TDD |
+| **`live.txt`** | [live.txt](file:///c:/Repos/FuriMusicConsole/live.txt) (Root) | The active live-coding file using our custom musical DSL. | Custom Text DSL |
+| **`FuriMusicConsole.Core`** | `src/FuriMusicConsole.Core` | Decoupled DSP engine, music theory math, DSL Parser, and WAV offline exporter. | C# 10 |
+| **`FuriMusicConsole.CLI`** | `src/FuriMusicConsole.CLI` | Non-blocking 10 FPS UI, keyboard polling, NAudio driver, and embedded Web GUI Server. | NAudio, HttpListener, SSE, Spectre.Console |
+| **`FuriMusicConsole.Tests`** | `tests/FuriMusicConsole.Tests` | xUnit suite containing unit and integration tests validating DSL parsing, DSP math, and web API sync. | xUnit, Strict TDD |
 
 ---
 
@@ -45,111 +48,85 @@ When you run the CLI, you enter a visual dashboard displaying the **Synthesizer 
 
 ### 1. Live Controls (Console Keyboard)
 Since the UI loop is non-blocking, you can press these hotkeys directly in the terminal:
-* `[Spacebar]` - Toggle Play / Pause.
+* `[Spacebar]` - Toggle Play / Pause. (Features a smooth ~5ms fade-out to prevent clicks and pops!)
 * `[S]` - Stop the sequencer and reset the playhead to step `00`.
 * `[Q]` - Safe exit (frees NAudio hardware resources).
 
 ---
 
-### 2. Autocomplete & Live Scripting
-By opening the repository in your IDE, the compiler binds `LiveTrack.csproj` to reference the core assemblies. This gives you **100% full autocomplete, parameter hints, and compile warnings** inside `LiveTrack.cs`!
+### 2. The Custom DSL Parser (`live.txt`)
 
-Every time you save the file, the engine hot-reloads your modifications.
+You can edit [live.txt](file:///c:/Repos/FuriMusicConsole/live.txt) directly. The syntax is case-insensitive and line-based:
 
-#### Modifying the Sequencer (16-Step Pattern)
-To clear the pattern and program a custom baseline:
-```csharp
-context.ClearSteps();
-context.SetStep(0, "E3");
-context.SetStep(3, "E3");
-context.SetStep(5, "G3");
-context.SetStep(7, "E3");
-context.SetStep(9, "D3");
-context.SetStep(11, "C3");
-context.SetStep(13, "B2");
-```
+* **BPM (Beats Per Minute)**:
+  `bpm 124`
+* **Oscillator Type** (supports `sine`, `square`, `triangle`, `sawtooth`):
+  `oscillator triangle`
+* **ADSR Envelope** (Attack, Decay, Sustain, Release):
+  `adsr 0.03 0.08 0.6 0.15`
+* **Master Volume** (0.0 to 1.0):
+  `volume 0.85`
+* **Clear Sequence** (cls or clear):
+  `clear`
+* **Step Note Programming** (format: `<step_index>: <note>` or `step <step_index> <note>`):
+  `0: E3`  
+  `3: G3`  
+  `7: A3`
+* **Text Sound Macro** (algorithmic text-to-music pentatonic loop generator):
+  `text: Hello World`
 
-#### Altering Synthesis & Waveforms
-To change the active oscillator waveform (supports `Sine`, `Square`, `Triangle`, `Sawtooth`):
-```csharp
-context.SetOscillatorType(OscillatorType.Sawtooth);
-```
-
-To modify the ADSR (Attack, Decay, Sustain, Release) envelope of the voices:
-```csharp
-// Parameters: Attack (sec), Decay (sec), Sustain (0.0 - 1.0), Release (sec)
-context.SetAdsr(0.02f, 0.15f, 0.4f, 0.1f);
-```
-
-#### Example LiveTrack
-```csharp
-using FuriMusicConsole.Scripting;
-using FuriMusicConsole.Core.DSP;
-
-public class LiveTrack
-{
-    public void Run(SynthScriptContext context)
-    {
-        context.Bpm = 124;
-        context.SetOscillatorType(OscillatorType.Triangle);
-        context.SetAdsr(0.03f, 0.08f, 0.6f, 0.15f);
-        
-        context.ClearSteps();
-        context.SetStep(0, "E3");
-        context.SetStep(3, "E3");
-        context.SetStep(5, "G3");
-        context.SetStep(7, "E3");
-        context.SetStep(9, "D3");
-        context.SetStep(11, "C3");
-        context.SetStep(13, "B2");
-    }
-}
+#### Example `live.txt`
+```text
+bpm 124
+oscillator triangle
+volume 0.8
+adsr 0.03 0.08 0.6 0.15
+clear
+0: E3
+3: E3
+5: G3
+7: E3
+9: D3
+11: C3
+13: B2
 ```
 
 ---
 
-## Advanced: Exporting to WAV File
+### 3. Text-to-Sound Macro (`text: <string>`)
 
-The core DSP engine supports offline rendering. To export a programmed sequencer track to a high-quality 24-bit stereo WAV file, you can utilize the `WavExporter` API programmatically:
+The macro translates any string value into a musical sequencer loop:
+* **Step Indices**: String characters are mapped to steps `0` to `15` using `charIndex % 16`.
+* **A Minor Pentatonic Scale**: Alphanumeric characters are converted to their ASCII values and mapped to the A Minor Pentatonic scale (`A3`, `C4`, `D4`, `E4`, `G4`, `A4`, `C5`, `D5`, `E5`, `G5`, `A5`, `C6`) ensuring a harmonious loop.
+* **Silences**: Punctuation and spaces are converted to rests/silences (`null`), creating organic rhythmic spacing.
 
-```csharp
-using FuriMusicConsole.Core.DSP;
-using FuriMusicConsole.Core.IO;
+---
 
-var sequencer = new Sequencer();
-var mixer = new Mixer();
-var envelope = new AdsrEnvelope { AttackTime = 0.05f, ReleaseTime = 0.2f };
+### 4. Web GUI Dashboard (`http://localhost:5080`)
 
-// Program steps...
-sequencer.Steps[0] = "C3";
-sequencer.Steps[4] = "G3";
-
-// Render 10 seconds of audio to disk in 24-bit PCM at 44.1kHz
-WavExporter.ExportToWav(
-    "output_track.wav", 
-    sequencer, 
-    mixer, 
-    envelope, 
-    durationSeconds: 10.0, 
-    sampleRate: 44100, 
-    bitsPerSample: 24
-);
-```
+The embedded Web GUI hosts a Single Page Application:
+* **Sequencer Grid**: Click to toggle steps for each scale note.
+* **Synth Settings**: Live sliders for BPM, Volume, ADSR envelope parameters, and waveform selection.
+* **Real-time Bidirectional Sync**:
+  * Changing values on the webpage instantly rewrites [live.txt](file:///c:/Repos/FuriMusicConsole/live.txt) and updates the DSP engine.
+  * Saving edits directly to `live.txt` immediately pushes updates to the browser using Server-Sent Events (SSE).
+  * An MD5 hash verification checks incoming updates to prevent recursive file-watcher feedback loops.
 
 ---
 
 ## Verification & Testing
 
-The repository runs in strict Test-Driven Development (TDD) mode. To run the full test suite and confirm mathematical and scripting correctness:
+The repository runs in strict Test-Driven Development (TDD) mode. To run the full test suite and confirm correctness:
 
 ```bash
 dotnet test bootstrap-music-synthesizer.slnx
 ```
 
-All 66 tests must pass, confirming:
+All 80 tests must pass, confirming:
 * Note conversions and frequency mappings ($A4 = 440$ Hz).
 * Pure oscillator waveforms (Sine, Square, Triangle, Saw) output bounds `[-1.0, 1.0]`.
 * ADSR state transition interpolations.
 * Mixer summation and master volume clipping protection.
-* Safe background-threaded script evaluations and exception handling.
-* Dynamic Roslyn class file compilation and collectible `AssemblyLoadContext` unloading.
+* Custom DSL Parser keyword parsing, note mapping, and exception safety.
+* Web API endpoints, HTML asset serving, and file-write MD5 collision matching.
+* Smooth fade-out on pause execution.

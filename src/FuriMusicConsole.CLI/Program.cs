@@ -31,6 +31,12 @@ public class Program
 
     public static async Task Main(string[] args)
     {
+        if (!Console.IsOutputRedirected)
+        {
+            Console.CursorVisible = false;
+            Console.Clear();
+        }
+
         // 1. Initialize DSP engine objects
         var sequencer = new Sequencer();
         var mixer = new Mixer();
@@ -122,8 +128,12 @@ public class Program
                     }
                     foreach (var kvp in result.StepUpdates)
                     {
-                        if (kvp.Key >= 0 && kvp.Key < sequencer.Steps.Length)
+                        if (kvp.Key >= 0)
                         {
+                            if (kvp.Key >= sequencer.Steps.Length)
+                            {
+                                sequencer.Resize(kvp.Key + 1);
+                            }
                             sequencer.Steps[kvp.Key] = kvp.Value;
                         }
                     }
@@ -208,8 +218,12 @@ public class Program
                     }
                     foreach (var kvp in result.StepUpdates)
                     {
-                        if (kvp.Key >= 0 && kvp.Key < sequencer.Steps.Length)
+                        if (kvp.Key >= 0)
                         {
+                            if (kvp.Key >= sequencer.Steps.Length)
+                            {
+                                sequencer.Resize(kvp.Key + 1);
+                            }
                             sequencer.Steps[kvp.Key] = kvp.Value;
                         }
                     }
@@ -278,12 +292,47 @@ public class Program
         }
 
         int lastStepIndex = -1;
+        string lastTimelineName = "Master";
+        string? lastTriggeredFile = null;
 
         // Non-blocking 10 FPS Loop
         while (_appRunning)
         {
+            if (outputDevice != null)
+            {
+                if (!audioPlayer.IsPlaying && outputDevice.PlaybackState == PlaybackState.Playing)
+                {
+                    outputDevice.Pause();
+                }
+                else if (audioPlayer.IsPlaying && outputDevice.PlaybackState != PlaybackState.Playing)
+                {
+                    outputDevice.Play();
+                }
+            }
             // Sync step progression to Web SSE clients when step advances
             int currentStep = audioPlayer.CurrentStepIndex;
+            string?[] activeSteps = audioPlayer.GetActiveTimelineSteps();
+            int activeStepIndex = audioPlayer.ActiveTimelineStepIndex;
+            string activeTimelineName = audioPlayer.ActiveTimelineName;
+
+            if (activeTimelineName != lastTimelineName)
+            {
+                lastTimelineName = activeTimelineName;
+                if (!Console.IsOutputRedirected)
+                {
+                    Console.Clear();
+                }
+            }
+
+            if (AudioPlayer.LastTriggeredFile != lastTriggeredFile)
+            {
+                lastTriggeredFile = AudioPlayer.LastTriggeredFile;
+                if (!string.IsNullOrEmpty(lastTriggeredFile))
+                {
+                    SetStatus($"[blue]Triggered nested sequencer: {lastTriggeredFile}[/]", true);
+                }
+            }
+
             if (currentStep != lastStepIndex)
             {
                 lastStepIndex = currentStep;
@@ -292,7 +341,7 @@ public class Program
 
             if (!Console.IsOutputRedirected)
             {
-                Console.Clear();
+                Console.SetCursorPosition(0, 0);
             }
 
             // Header Panel
@@ -318,7 +367,7 @@ public class Program
             // Grid for status / parameters & step visualizer
             var grid = new Grid();
             grid.AddColumn(new GridColumn().Width(35));
-            grid.AddColumn(new GridColumn());
+            grid.AddColumn(new GridColumn().Width(50));
 
             // Build status panel content
             var statusTable = new Table().Border(TableBorder.None).HideHeaders();
@@ -334,6 +383,7 @@ public class Program
             }
             statusTable.AddRow("[bold cyan]Oscillator[/]", activeOscType);
             statusTable.AddRow("[bold cyan]Master Volume[/]", $"{audioPlayer.Volume * 100:F0}%");
+            statusTable.AddRow("[bold cyan]Active Note[/]", audioPlayer.ActiveNestedNote ?? "-");
             statusTable.AddRow("[bold cyan]State[/]", audioPlayer.IsPlaying ? "[green]Playing[/]" : "[red]Paused/Stopped[/]");
             statusTable.AddRow("[bold magenta]ADSR Envelope[/]", "");
             statusTable.AddRow("  Attack", $"{envelope.AttackTime:F2}s");
@@ -347,24 +397,24 @@ public class Program
                 .Expand();
 
             // Build sequencer panel content
-            var sequencerTable = new Table().Border(TableBorder.Square);
-            sequencerTable.AddColumn("[bold blue]Step[/]");
-            sequencerTable.AddColumn("[bold blue]Note[/]");
-            sequencerTable.AddColumn("[bold blue]Step[/]");
-            sequencerTable.AddColumn("[bold blue]Note[/]");
+            var sequencerTable = new Table().Border(TableBorder.Square).HideHeaders();
+            sequencerTable.AddColumn("StepList");
 
-            for (int step = 0; step < 8; step++)
+            // Viewport window of 10 steps centered around activeStepIndex
+            int startShow = Math.Max(0, activeStepIndex - 4);
+            int endShow = Math.Min(activeSteps.Length - 1, startShow + 9);
+            if (endShow - startShow < 9 && activeSteps.Length > 10)
             {
-                string note1 = sequencer.Steps[step] ?? "-";
-                string note2 = sequencer.Steps[step + 8] ?? "-";
+                startShow = Math.Max(0, endShow - 9);
+            }
 
-                string stepLabel1 = step == currentStep ? $"[bold green]>{step:D2}<[/]" : $"{step:D2}";
-                string stepLabel2 = (step + 8) == currentStep ? $"[bold green]>{(step + 8):D2}<[/]" : $"{(step + 8):D2}";
-
-                string noteVal1 = step == currentStep && !string.IsNullOrEmpty(sequencer.Steps[step]) ? $"[bold green]{note1}[/]" : note1;
-                string noteVal2 = (step + 8) == currentStep && !string.IsNullOrEmpty(sequencer.Steps[step + 8]) ? $"[bold green]{note2}[/]" : note2;
-
-                sequencerTable.AddRow(stepLabel1, noteVal1, stepLabel2, noteVal2);
+            for (int step = startShow; step <= endShow; step++)
+            {
+                string note = activeSteps[step] ?? "-";
+                string indicator = step == activeStepIndex ? " [bold green]>[/] " : "   ";
+                string noteColor = step == activeStepIndex ? "bold green" : "white";
+                
+                sequencerTable.AddRow($"{indicator}{step:D2} : [{noteColor}]{note}[/]");
             }
 
             var sequencerPanel = new Panel(sequencerTable)
@@ -375,29 +425,38 @@ public class Program
             grid.AddRow(statusPanel, sequencerPanel);
             AnsiConsole.Write(grid);
 
-            // Step timeline visualizer
+            // Step timeline visualizer (Carousel / Sliding Viewport)
+            int timelineStart = 0;
+            if (activeSteps.Length > 16)
+            {
+                timelineStart = activeStepIndex - 8;
+                if (timelineStart < 0) timelineStart = 0;
+                if (timelineStart > activeSteps.Length - 16) timelineStart = activeSteps.Length - 16;
+            }
+
             var timeline = new Table().Border(TableBorder.None);
-            for (int s = 0; s < 16; s++)
+            for (int s = timelineStart; s < timelineStart + 16; s++)
             {
                 timeline.AddColumn(new TableColumn(s.ToString("D2")));
             }
             string[] timelineRow = new string[16];
-            for (int s = 0; s < 16; s++)
+            for (int i = 0; i < 16; i++)
             {
-                if (s == currentStep)
+                int s = timelineStart + i;
+                if (s == activeStepIndex)
                 {
-                    timelineRow[s] = "[bold green]●[/]";
+                    timelineRow[i] = "[bold green]●[/]";
                 }
                 else
                 {
-                    timelineRow[s] = !string.IsNullOrEmpty(sequencer.Steps[s]) ? "[blue]■[/]" : "[grey]·[/]";
+                    timelineRow[i] = !string.IsNullOrEmpty(activeSteps[s]) ? "[blue]■[/]" : "[grey]·[/]";
                 }
             }
             timeline.AddRow(timelineRow);
             
             AnsiConsole.Write(
                 new Panel(timeline)
-                    .Header("[bold yellow]Timeline[/]")
+                    .Header($"[bold yellow]Timeline - {activeTimelineName}[/]")
                     .BorderColor(Color.Yellow)
                     .Expand()
             );
@@ -479,6 +538,11 @@ public class Program
         if (silentDriverTask != null)
         {
             await silentDriverTask;
+        }
+
+        if (!Console.IsOutputRedirected)
+        {
+            Console.CursorVisible = true;
         }
     }
 }
