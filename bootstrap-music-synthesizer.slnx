@@ -1,0 +1,11 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/FuriMusicConsole.CLI/FuriMusicConsole.CLI.csproj" />
+    <Project Path="src/FuriMusicConsole.Core/FuriMusicConsole.Core.csproj" />
+    <Project Path="src/FuriMusicConsole.Scripting/FuriMusicConsole.Scripting.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/FuriMusicConsole.Tests/FuriMusicConsole.Tests.csproj" />
+  </Folder>
+  <Project Path="LiveTrack.csproj" />
+</Solution>

@@ -1,0 +1,26 @@
+# .gitignore for .NET C# Projects
+
+# Build outputs
+bin/
+obj/
+publish/
+
+# IDE and Editor configs
+.vs/
+.idea/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+.vscode/
+.atl/
+
+# OS-specific
+[Dd]esktop.ini
+$RECYCLE.BIN/
+.DS_Store
+Thumbs.db
+
+# User dynamic execution artifacts
+LiveTrack/bin/
+LiveTrack/obj/

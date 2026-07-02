@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="LiveTrack.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="src\FuriMusicConsole.Core\FuriMusicConsole.Core.csproj" />
+    <ProjectReference Include="src\FuriMusicConsole.Scripting\FuriMusicConsole.Scripting.csproj" />
+  </ItemGroup>
+
+</Project>

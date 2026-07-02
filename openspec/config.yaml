@@ -1,0 +1,39 @@
+schema:spec-driven
+context: |
+  Tech stack: C# .NET 10 (Console Application)
+  Architecture: Console Application
+  Testing: dotnet test (xUnit), dotnet format, dotnet build
+  Style: Standard C# .NET coding conventions (PascalCase, file-scoped namespaces)
+rules:
+  proposal:
+    - Include rollback plan for risky changes
+  specs:
+    - Use Given/When/Then for scenarios
+    - Use RFC 2119 keywords (MUST, SHALL, SHOULD, MAY)
+  design:
+    - Document architecture decisions with rationale
+  tasks:
+    - Group by phase, use hierarchical numbering
+    - Keep tasks completable in one session
+  apply:
+    - Follow existing code patterns
+    tdd: true
+    test_command: "dotnet test"
+  verify:
+    test_command: "dotnet test"
+    build_command: "dotnet build"
+    coverage_threshold: 0
+  archive:
+    - Warn before merging destructive deltas
+testing:
+  strict_tdd: true
+  runner: dotnet test
+  layers:
+    unit: true
+    integration: false
+    e2e: false
+  coverage: false
+  quality:
+    linter: true
+    type_checker: true
+    formatter: true
