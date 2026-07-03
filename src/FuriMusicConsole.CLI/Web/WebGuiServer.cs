@@ -30,6 +30,10 @@ public class WebGuiServer
 
     public string? LastWriteHash { get; private set; }
 
+    public bool UseDevProxy { get; set; } = false;
+    public string DevProxyUrl { get; set; } = "http://localhost:5173";
+
+
     public WebGuiServer(int port, Sequencer sequencer, Mixer mixer, AdsrEnvelope envelope, AudioPlayer audioPlayer, string liveTrackPath)
     {
         _port = port;
@@ -139,13 +143,17 @@ public class WebGuiServer
             var path = request.Url?.AbsolutePath;
             var method = request.HttpMethod;
 
-            if (method == "GET" && path == "/")
-            {
-                ServeDashboard(response);
-            }
-            else if (method == "GET" && path == "/api/events")
+            if (method == "GET" && path == "/api/events")
             {
                 HandleEventsStream(response);
+            }
+            else if (method == "GET" && path == "/api/live")
+            {
+                HandleGetLive(response);
+            }
+            else if (method == "POST" && path == "/api/live")
+            {
+                HandlePostLive(request, response);
             }
             else if (method == "POST" && path == "/api/state")
             {
@@ -165,8 +173,14 @@ public class WebGuiServer
             }
             else
             {
-                response.StatusCode = 404;
-                response.Close();
+                if (UseDevProxy)
+                {
+                    ProxyToDevServer(context);
+                }
+                else
+                {
+                    ServeStaticFile(context);
+                }
             }
         }
         catch (Exception ex)
@@ -182,15 +196,157 @@ public class WebGuiServer
         }
     }
 
-    private void ServeDashboard(HttpListenerResponse response)
+    private void ProxyToDevServer(HttpListenerContext context)
     {
-        var html = GetDashboardHtml();
-        response.StatusCode = 200;
-        response.ContentType = "text/html";
-        byte[] htmlBytes = Encoding.UTF8.GetBytes(html);
-        response.OutputStream.Write(htmlBytes);
-        response.Close();
+        var request = context.Request;
+        var response = context.Response;
+        try
+        {
+            var targetUri = new Uri(new Uri(DevProxyUrl), request.RawUrl);
+            using var client = new System.Net.Http.HttpClient();
+            var reqMsg = new System.Net.Http.HttpRequestMessage(new System.Net.Http.HttpMethod(request.HttpMethod), targetUri);
+
+            if (request.HasEntityBody)
+            {
+                reqMsg.Content = new System.Net.Http.StreamContent(request.InputStream);
+                foreach (string headerName in request.Headers)
+                {
+                    if (headerName.StartsWith("Content-", StringComparison.OrdinalIgnoreCase))
+                    {
+                        reqMsg.Content.Headers.TryAddWithoutValidation(headerName, request.Headers[headerName]);
+                    }
+                }
+            }
+
+            foreach (string headerName in request.Headers)
+            {
+                if (!headerName.StartsWith("Content-", StringComparison.OrdinalIgnoreCase) && !headerName.Equals("Host", StringComparison.OrdinalIgnoreCase))
+                {
+                    reqMsg.Headers.TryAddWithoutValidation(headerName, request.Headers[headerName]);
+                }
+            }
+
+            using var respMsg = client.SendAsync(reqMsg).GetAwaiter().GetResult();
+            response.StatusCode = (int)respMsg.StatusCode;
+            foreach (var header in respMsg.Headers)
+            {
+                response.Headers[header.Key] = string.Join(", ", header.Value);
+            }
+            foreach (var header in respMsg.Content.Headers)
+            {
+                response.Headers[header.Key] = string.Join(", ", header.Value);
+            }
+
+            respMsg.Content.CopyToAsync(response.OutputStream).GetAwaiter().GetResult();
+            response.Close();
+        }
+        catch (Exception ex)
+        {
+            try
+            {
+                response.StatusCode = 502;
+                byte[] errorBytes = Encoding.UTF8.GetBytes($"Vite Dev Server Offline: {ex.Message}");
+                response.OutputStream.Write(errorBytes);
+                response.Close();
+            }
+            catch { }
+        }
     }
+
+    private void ServeStaticFile(HttpListenerContext context)
+    {
+        var request = context.Request;
+        var response = context.Response;
+        
+        string safeRoot = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "Web/client/dist"));
+        if (!Directory.Exists(safeRoot))
+        {
+            var dir = AppContext.BaseDirectory;
+            while (!string.IsNullOrEmpty(dir))
+            {
+                var testPath = Path.Combine(dir, "src/FuriMusicConsole.CLI/Web/client/dist");
+                if (Directory.Exists(testPath))
+                {
+                    safeRoot = testPath;
+                    break;
+                }
+                var testPathAlt = Path.Combine(dir, "Web/client/dist");
+                if (Directory.Exists(testPathAlt))
+                {
+                    safeRoot = testPathAlt;
+                    break;
+                }
+                dir = Path.GetDirectoryName(dir);
+            }
+        }
+
+        safeRoot = Path.GetFullPath(safeRoot);
+        if (!safeRoot.EndsWith(Path.DirectorySeparatorChar.ToString()))
+        {
+            safeRoot += Path.DirectorySeparatorChar;
+        }
+        string requestPath = (request.Url?.AbsolutePath ?? "").TrimStart('/');
+        if (string.IsNullOrEmpty(requestPath)) requestPath = "index.html";
+
+
+        string fullPath = Path.GetFullPath(Path.Combine(safeRoot, requestPath));
+        if (!fullPath.StartsWith(safeRoot, StringComparison.OrdinalIgnoreCase))
+        {
+            response.StatusCode = 403;
+            response.Close();
+            return;
+        }
+
+        // If the path doesn't exist but has no extension, fallback to index.html (SPA client routing)
+        if (!File.Exists(fullPath) && !Path.HasExtension(requestPath))
+        {
+            fullPath = Path.Combine(safeRoot, "index.html");
+        }
+
+        if (!File.Exists(fullPath))
+        {
+            response.StatusCode = 404;
+            response.Close();
+            return;
+        }
+
+        try
+        {
+            byte[] fileBytes = File.ReadAllBytes(fullPath);
+            response.StatusCode = 200;
+            response.ContentType = GetMimeType(fullPath);
+            response.ContentLength64 = fileBytes.Length;
+            response.OutputStream.Write(fileBytes);
+            response.Close();
+        }
+        catch (Exception ex)
+        {
+            try
+            {
+                response.StatusCode = 500;
+                byte[] errorBytes = Encoding.UTF8.GetBytes(ex.Message);
+                response.OutputStream.Write(errorBytes);
+                response.Close();
+            }
+            catch { }
+        }
+    }
+
+    private string GetMimeType(string path)
+    {
+        string ext = Path.GetExtension(path).ToLowerInvariant();
+        return ext switch
+        {
+            ".html" => "text/html; charset=utf-8",
+            ".js" or ".mjs" => "application/javascript",
+            ".css" => "text/css",
+            ".ico" => "image/x-icon",
+            ".png" => "image/png",
+            ".svg" => "image/svg+xml",
+            _ => "application/octet-stream"
+        };
+    }
+
 
     private void HandleEventsStream(HttpListenerResponse response)
     {
@@ -311,6 +467,126 @@ public class WebGuiServer
         byte[] okBytes = Encoding.UTF8.GetBytes("{\"status\":\"ok\"}");
         response.OutputStream.Write(okBytes);
         response.Close();
+    }
+
+    private void HandleGetLive(HttpListenerResponse response)
+    {
+        try
+        {
+            string content;
+            lock (_fileLock)
+            {
+                if (File.Exists(_liveTrackPath))
+                {
+                    content = File.ReadAllText(_liveTrackPath);
+                }
+                else
+                {
+                    content = string.Empty;
+                }
+            }
+
+            response.StatusCode = 200;
+            response.ContentType = "text/plain; charset=utf-8";
+            byte[] bytes = Encoding.UTF8.GetBytes(content);
+            response.ContentLength64 = bytes.Length;
+            response.OutputStream.Write(bytes);
+            response.Close();
+        }
+        catch (Exception ex)
+        {
+            SendJsonError(response, ex.Message);
+        }
+    }
+
+    private void HandlePostLive(HttpListenerRequest request, HttpListenerResponse response)
+    {
+        try
+        {
+            using var reader = new StreamReader(request.InputStream, request.ContentEncoding ?? Encoding.UTF8);
+            var body = reader.ReadToEnd();
+
+            var result = DslParser.Parse(body);
+            if (!result.Success || result.Errors.Count > 0)
+            {
+                response.StatusCode = 400;
+                response.ContentType = "application/json";
+                var errorObj = new
+                {
+                    status = "error",
+                    errors = result.Errors
+                };
+                byte[] bytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(errorObj));
+                response.OutputStream.Write(bytes);
+                response.Close();
+                return;
+            }
+
+            if (result.Bpm.HasValue) _sequencer.BPM = result.Bpm.Value;
+            if (result.Volume.HasValue) _audioPlayer.Volume = result.Volume.Value;
+            if (!string.IsNullOrEmpty(result.OscillatorType))
+            {
+                var type = result.OscillatorType;
+                IOscillator newVoice = type switch
+                {
+                    "sine" => new SineOscillator(),
+                    "square" => new SquareOscillator(),
+                    "triangle" => new TriangleOscillator(),
+                    "sawtooth" => new SawtoothOscillator(),
+                    _ => throw new ArgumentException($"Invalid oscillator type: {type}")
+                };
+                float currentFreq = 0f;
+                if (_mixer.Voices.Count > 0)
+                {
+                    currentFreq = _mixer.Voices[0].Frequency;
+                }
+                newVoice.Frequency = currentFreq;
+                if (_mixer.Voices.Count > 0)
+                {
+                    _mixer.Voices[0] = newVoice;
+                }
+                else
+                {
+                    _mixer.Voices.Add(newVoice);
+                }
+            }
+            if (result.Adsr != null)
+            {
+                _envelope.AttackTime = result.Adsr.Attack;
+                _envelope.DecayTime = result.Adsr.Decay;
+                _envelope.SustainLevel = result.Adsr.Sustain;
+                _envelope.ReleaseTime = result.Adsr.Release;
+            }
+            if (result.ClearSteps)
+            {
+                Array.Clear(_sequencer.Steps, 0, _sequencer.Steps.Length);
+            }
+            foreach (var kvp in result.StepUpdates)
+            {
+                if (kvp.Key >= 0)
+                {
+                    if (kvp.Key >= _sequencer.Steps.Length)
+                    {
+                        _sequencer.Resize(kvp.Key + 1);
+                    }
+                    _sequencer.Steps[kvp.Key] = kvp.Value;
+                }
+            }
+
+            lock (_fileLock)
+            {
+                LastWriteHash = ComputeHash(body);
+                File.WriteAllText(_liveTrackPath, body);
+            }
+
+            BroadcastState();
+
+            SendJsonOk(response);
+        }
+        catch (Exception ex)
+        {
+            SendJsonError(response, ex.Message);
+        }
     }
 
     private void PersistState()

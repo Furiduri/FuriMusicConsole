@@ -512,9 +512,9 @@ public class Program
             }
             else
             {
-                // Headless mode: exit after 10 frames (1 second) to prevent background task lock
+                // Headless mode: exit after 3000 frames (5 minutes) to prevent background task lock
                 _headlessFrames++;
-                if (_headlessFrames >= 10)
+                if (_headlessFrames >= 3000)
                 {
                     _appRunning = false;
                 }
