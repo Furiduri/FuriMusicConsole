@@ -265,6 +265,112 @@ public class WebGuiServerTests : IDisposable
         Assert.Contains("Invalid BPM value", responseString);
         Assert.Contains("Invalid oscillator type", responseString);
     }
+    [Fact]
+    public async Task Get_Live_WithValidSlotQuery_ReturnsDslSlotContent()
+    {
+        _server = new WebGuiServer(_testPort, _sequencer, _mixer, _envelope, _audioPlayer, _testLiveTxtPath);
+        _server.Start();
+
+        var expectedDsl = "bpm 120\nvolume 0.5";
+        _audioPlayer.SetSlot(2, new SoundSlot(expectedDsl));
+
+        var response = await _client.GetAsync("/api/live?slot=2");
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var content = await response.Content.ReadAsStringAsync();
+        Assert.Equal(expectedDsl, content);
+    }
+
+    [Fact]
+    public async Task Get_Live_WithInvalidSlotQuery_Returns400()
+    {
+        _server = new WebGuiServer(_testPort, _sequencer, _mixer, _envelope, _audioPlayer, _testLiveTxtPath);
+        _server.Start();
+
+        var response = await _client.GetAsync("/api/live?slot=99");
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task Post_Live_WithValidSlotQuery_ParsesAndSetsSlot()
+    {
+        _server = new WebGuiServer(_testPort, _sequencer, _mixer, _envelope, _audioPlayer, _testLiveTxtPath);
+        _server.Start();
+
+        var validDsl = "bpm 110\nvolume 0.4";
+        var content = new StringContent(validDsl, Encoding.UTF8, "text/plain");
+
+        var response = await _client.PostAsync("/api/live?slot=3", content);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+
+        var slot = _audioPlayer.GetSlot(3);
+        Assert.Equal(SoundSlotType.Dsl, slot.Type);
+        Assert.Equal(validDsl, slot.DslContent);
+    }
+
+    [Fact]
+    public async Task Post_Live_WithSlotQueryExceedingDepthLimit_Returns400()
+    {
+        _server = new WebGuiServer(_testPort, _sequencer, _mixer, _envelope, _audioPlayer, _testLiveTxtPath);
+        _server.Start();
+
+        // 4 levels of nesting: slot(4) -> slot(5) -> slot(6) -> slot(7)
+        _audioPlayer.SetSlot(5, new SoundSlot("step 0 slot(6)"));
+        _audioPlayer.SetSlot(6, new SoundSlot("step 0 slot(7)"));
+        _audioPlayer.SetSlot(7, new SoundSlot("bpm 100"));
+
+        var content = new StringContent("step 0 slot(5)", Encoding.UTF8, "text/plain");
+        var response = await _client.PostAsync("/api/live?slot=4", content);
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        var body = await response.Content.ReadAsStringAsync();
+        Assert.Contains("exceeds the maximum limit", body);
+    }
+
+    [Fact]
+    public async Task Post_State_WithActionPlayPauseStop_UpdatesAudioPlayerState()
+    {
+        _server = new WebGuiServer(_testPort, _sequencer, _mixer, _envelope, _audioPlayer, _testLiveTxtPath);
+        _server.Start();
+
+        // Play
+        var content = new StringContent("{\"action\":\"play\"}", Encoding.UTF8, "application/json");
+        var response = await _client.PostAsync("/api/state", content);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.True(_audioPlayer.IsPlaying);
+
+        // Pause
+        content = new StringContent("{\"action\":\"pause\"}", Encoding.UTF8, "application/json");
+        response = await _client.PostAsync("/api/state", content);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        // Note: Pause triggers a fade out, but let's check that action does not crash and updates internal states/fade remaining.
+        // Let's call Stop
+        content = new StringContent("{\"action\":\"stop\"}", Encoding.UTF8, "application/json");
+        response = await _client.PostAsync("/api/state", content);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.False(_audioPlayer.IsPlaying);
+    }
+
+    [Fact]
+    public async Task GetStateJson_SerializesIsPlaying()
+    {
+        _server = new WebGuiServer(_testPort, _sequencer, _mixer, _envelope, _audioPlayer, _testLiveTxtPath);
+        _server.Start();
+
+        _audioPlayer.Play();
+        // Trigger a broadcast or query directly through a helper if public, or GET events first line.
+        var request = new HttpRequestMessage(HttpMethod.Get, "/api/events");
+        request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("text/event-stream"));
+
+        var response = await _client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        
+        // Read the first event from stream
+        using var stream = await response.Content.ReadAsStreamAsync();
+        using var reader = new StreamReader(stream);
+        var line = await reader.ReadLineAsync();
+        Assert.NotNull(line);
+        Assert.Contains("isPlaying", line);
+        Assert.Contains("true", line);
+    }
 }
 
 

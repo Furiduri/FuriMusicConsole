@@ -46,7 +46,7 @@
           <!-- Component Container -->
           <div class="flex flex-col gap-4">
             <MasterSettings v-if="activeTab === 'master'" />
-            <SoundBank v-else-if="activeTab === 'soundbank'" />
+            <SoundBank v-else-if="activeTab === 'soundbank'" @select-tab="handleSelectTab" />
             <AdsrEnvelope v-else-if="activeTab === 'adsr'" />
             <TextMacro v-else-if="activeTab === 'macro'" />
             <LiveEditor v-else-if="activeTab === 'editor'" />
@@ -55,7 +55,7 @@
 
         <!-- Main Visualizer Panel -->
         <div class="lg:col-span-3 flex flex-col gap-6">
-          <StepSequencer />
+          <StepSequencer @select-tab="handleSelectTab" />
         </div>
       </div>
     </div>
@@ -85,6 +85,12 @@ const tabs = [
   { id: 'macro' as TabId, name: 'Text-to-Sound Macro' },
   { id: 'editor' as TabId, name: 'Live Editor' }
 ]
+
+function handleSelectTab(tabId: string) {
+  if (tabId === 'editor') {
+    activeTab.value = 'editor'
+  }
+}
 
 onMounted(() => {
   setupSse()

@@ -25,6 +25,17 @@ public static class WavExporter
         ExportRaw(filePath, buffer, bitDepth);
     }
 
+    public static void Export(string filePath, Action<float[], int, int> sampleReader, double durationSeconds, WavBitDepth bitDepth)
+    {
+        const int sampleRate = 44100;
+        int totalSamples = (int)(durationSeconds * sampleRate * 2); // 2 channels
+        float[] buffer = new float[totalSamples];
+
+        sampleReader(buffer, 0, totalSamples);
+
+        ExportRaw(filePath, buffer, bitDepth);
+    }
+
     public static void ExportRaw(string filePath, float[] stereoSamples, WavBitDepth bitDepth)
     {
         const int sampleRate = 44100;

@@ -18,6 +18,8 @@ export interface SynthState {
   liveDsl: string
   validationErrors: string[]
   connectionStatus: 'connected' | 'connecting' | 'disconnected'
+  currentEditedSlot: number | null
+  isPlaying: boolean
 }
 
 const state = reactive<SynthState>({
@@ -34,7 +36,9 @@ const state = reactive<SynthState>({
   currentStepIndex: -1,
   liveDsl: '',
   validationErrors: [],
-  connectionStatus: 'disconnected'
+  connectionStatus: 'disconnected',
+  currentEditedSlot: null,
+  isPlaying: false
 })
 
 let eventSource: EventSource | null = null
@@ -53,7 +57,7 @@ export function setupSse() {
   eventSource.onerror = () => {
     state.connectionStatus = 'connecting'
   }
-
+  
   eventSource.onmessage = (event) => {
     try {
       const data = JSON.parse(event.data)
@@ -63,6 +67,7 @@ export function setupSse() {
       state.adsr = data.adsr
       state.steps = data.steps
       state.currentStepIndex = data.currentStepIndex
+      state.isPlaying = !!data.isPlaying
     } catch (err) {
       console.error('Failed to parse SSE event data', err)
     }
@@ -85,9 +90,14 @@ export async function postState(payload: any) {
   }
 }
 
-export async function fetchLiveDsl() {
+export async function fetchLiveDsl(slot?: number) {
   try {
-    const response = await axios.get('/api/live')
+    const targetSlot = slot !== undefined ? slot : (state.currentEditedSlot !== null ? state.currentEditedSlot : undefined)
+    const url = targetSlot !== undefined ? `/api/live?slot=${targetSlot}` : '/api/live'
+    if (slot !== undefined) {
+      state.currentEditedSlot = slot
+    }
+    const response = await axios.get(url)
     state.liveDsl = response.data
     return response.data
   } catch (err) {
@@ -96,10 +106,12 @@ export async function fetchLiveDsl() {
   }
 }
 
-export async function saveLiveDsl(dslText: string) {
+export async function saveLiveDsl(dslText: string, slot?: number) {
   try {
     state.validationErrors = []
-    await axios.post('/api/live', dslText, {
+    const targetSlot = slot !== undefined ? slot : (state.currentEditedSlot !== null ? state.currentEditedSlot : undefined)
+    const url = targetSlot !== undefined ? `/api/live?slot=${targetSlot}` : '/api/live'
+    await axios.post(url, dslText, {
       headers: {
         'Content-Type': 'text/plain'
       }
@@ -145,8 +157,8 @@ export const store = {
     state.steps[stepIndex] = next
     postState({ steps: state.steps })
   },
-  generateMacro(text: string) {
-    postState({ text })
+  generateMacro(text: string, target?: string) {
+    postState({ text, target })
   },
   clearPattern() {
     state.steps = Array(16).fill(null)
@@ -157,5 +169,21 @@ export const store = {
   },
   clearValidationErrors() {
     state.validationErrors = []
+  },
+  setCurrentEditedSlot(slot: number | null) {
+    state.currentEditedSlot = slot
+  },
+  async resetToMasterDsl() {
+    state.currentEditedSlot = null
+    await fetchLiveDsl()
+  },
+  async play() {
+    await postState({ action: 'play' })
+  },
+  async pause() {
+    await postState({ action: 'pause' })
+  },
+  async stop() {
+    await postState({ action: 'stop' })
   }
 }

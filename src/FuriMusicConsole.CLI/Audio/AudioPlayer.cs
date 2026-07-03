@@ -140,12 +140,29 @@ public class AudioPlayer : ISampleProvider
                         if (_stepSampleCounter < 0) _stepSampleCounter = 0;
                     }
 
-                    _currentStepIndex = (_currentStepIndex + 1) % _sequencer.Steps.Length;
+                    var (start, end) = GetLoopBoundaries();
+                    int nextStep = _currentStepIndex + 1;
+                    if (nextStep < start || nextStep >= end)
+                    {
+                        _currentStepIndex = start;
+                    }
+                    else
+                    {
+                        _currentStepIndex = nextStep;
+                    }
 
                     string? note = _sequencer.Steps[_currentStepIndex];
                     if (!string.IsNullOrEmpty(note))
                     {
-                        if (note.StartsWith("slot(", StringComparison.OrdinalIgnoreCase) || note.StartsWith("file(", StringComparison.OrdinalIgnoreCase))
+                        if (note.Equals("r", StringComparison.OrdinalIgnoreCase))
+                        {
+                            if (_noteIsTriggered)
+                            {
+                                _noteReleaseTime = _currentSampleTime;
+                                _noteIsTriggered = false;
+                            }
+                        }
+                        else if (note.StartsWith("slot(", StringComparison.OrdinalIgnoreCase) || note.StartsWith("file(", StringComparison.OrdinalIgnoreCase))
                         {
                             _activeTriggeredPlayer = TriggerNested(note, _sequencer.BPM, 1);
                             _noteIsTriggered = false;
@@ -394,4 +411,20 @@ public class AudioPlayer : ISampleProvider
         }
         return _sequencer.Steps;
     }
+
+    private (int start, int end) GetLoopBoundaries()
+    {
+        int lastActiveIndex = -1;
+        for (int i = 0; i < _sequencer.Steps.Length; i++)
+        {
+            if (!string.IsNullOrEmpty(_sequencer.Steps[i]))
+            {
+                lastActiveIndex = i;
+            }
+        }
+        int start = 0;
+        int end = Math.Max(16, lastActiveIndex + 1);
+        return (start, end);
+    }
 }
+

@@ -17,4 +17,8 @@
     <ProjectReference Include="..\FuriMusicConsole.Scripting\FuriMusicConsole.Scripting.csproj" />
   </ItemGroup>
 
+  <Target Name="NpmRunBuild" BeforeTargets="Build">
+    <Exec Command="npm run build" WorkingDirectory="Web/client" />
+  </Target>
+
 </Project>

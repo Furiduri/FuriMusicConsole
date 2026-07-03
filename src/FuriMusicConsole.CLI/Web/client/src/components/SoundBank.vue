@@ -13,6 +13,11 @@
           Import
         </button>
 
+        <button class="px-3 py-1 bg-cyan-800 hover:bg-cyan-700 text-xs font-bold rounded uppercase transition text-slate-300 cursor-pointer"
+                @click="editSlot(i - 1)">
+          Editar
+        </button>
+
         <button v-for="(mod, modIdx) in modifiers" :key="mod"
                 class="px-3 py-1 bg-purple-900/40 hover:bg-purple-800/80 text-xs font-semibold rounded transition text-purple-200 border border-purple-800/50 cursor-pointer"
                 @click="triggerSlot(i - 1, mod)">
@@ -25,12 +30,21 @@
 
 <script setup lang="ts">
 import axios from 'axios'
+import { store, fetchLiveDsl } from '../store'
+
+const emit = defineEmits(['select-tab'])
 
 const modifiers = ["none", "reverse", "pitchup", "pitchdown", "highpass"]
 const modLabels = ["Original", "Reverse", "Pitch Up", "Pitch Down", "High Pass"]
 
 function triggerFileInput(index: number) {
   document.getElementById(`file-input-${index}`)?.click()
+}
+
+async function editSlot(slotIdx: number) {
+  store.setCurrentEditedSlot(slotIdx)
+  await fetchLiveDsl(slotIdx)
+  emit('select-tab', 'editor')
 }
 
 async function onFileChange(e: Event, slotIdx: number) {
