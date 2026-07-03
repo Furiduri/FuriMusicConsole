@@ -337,9 +337,11 @@ public static class DslParser
                 while (i < n)
                 {
                     if (mml[i] == '(') parenCount++;
-                    else if (mml[i] == ')') {
+                    else if (mml[i] == ')')
+                    {
                         parenCount--;
-                        if (parenCount == 0) {
+                        if (parenCount == 0)
+                        {
                             i++; // consume ')'
                             break;
                         }
@@ -363,9 +365,11 @@ public static class DslParser
                 while (i < n)
                 {
                     if (mml[i] == '(') parenCount++;
-                    else if (mml[i] == ')') {
+                    else if (mml[i] == ')')
+                    {
                         parenCount--;
-                        if (parenCount == 0) {
+                        if (parenCount == 0)
+                        {
                             i++; // consume ')'
                             break;
                         }

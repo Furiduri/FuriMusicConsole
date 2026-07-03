@@ -1,12 +1,21 @@
-bpm 83
+bpm 75
 volume 0.96
-oscillator triangle
-adsr 0.5 0.8 0.1 0.2
-step 0 D4
-step 2 G5
-step 4 D#3
-step 5 E4
-step 8 C5
+oscillator sine
+adsr 0.5 0.25 0.1 0.2
+step 0 C5
+step 1 G5
+step 2 C5
+step 3 G5
+step 4 A4
+step 5 G5
+step 6 C5
+step 7 G5
+step 8 A4
+step 9 E4
 step 10 A5
-step 12 E4
-step 14 D4
+step 11 E4
+step 12 A5
+step 13 G5
+step 14 E4
+step 15 D5
+step 16 E4

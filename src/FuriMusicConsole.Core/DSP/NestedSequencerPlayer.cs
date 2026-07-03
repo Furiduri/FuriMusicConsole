@@ -6,7 +6,7 @@ namespace FuriMusicConsole.Core.DSP;
 
 public delegate void TriggerNestedDelegate(string stepDirective, double parentBpm, int nestingLevel);
 
-public class NestedSequencerPlayer
+public class NestedSequencerPlayer : IActivePlayer
 {
     private bool _isActive;
     private DslParseResult? _dslData;
@@ -59,12 +59,12 @@ public class NestedSequencerPlayer
     public bool IsActive => _isActive;
 
     public void Trigger(
-        DslParseResult dslData, 
+        DslParseResult dslData,
         double parentBpm,
-        float speedMultiplier, 
-        bool reverse, 
-        bool highPass, 
-        TriggerNestedDelegate triggerNested, 
+        float speedMultiplier,
+        bool reverse,
+        bool highPass,
+        TriggerNestedDelegate triggerNested,
         int nestingLevel,
         string identifier)
     {

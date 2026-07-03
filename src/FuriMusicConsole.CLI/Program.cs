@@ -375,7 +375,7 @@ public class Program
             statusTable.AddColumn("Value");
 
             statusTable.AddRow("[bold cyan]BPM[/]", $"{sequencer.BPM:F1}");
-            
+
             string activeOscType = "sine";
             if (mixer.Voices.Count > 0)
             {
@@ -413,7 +413,7 @@ public class Program
                 string note = activeSteps[step] ?? "-";
                 string indicator = step == activeStepIndex ? " [bold green]>[/] " : "   ";
                 string noteColor = step == activeStepIndex ? "bold green" : "white";
-                
+
                 sequencerTable.AddRow($"{indicator}{step:D2} : [{noteColor}]{note}[/]");
             }
 
@@ -453,7 +453,7 @@ public class Program
                 }
             }
             timeline.AddRow(timelineRow);
-            
+
             AnsiConsole.Write(
                 new Panel(timeline)
                     .Header($"[bold yellow]Timeline - {activeTimelineName}[/]")

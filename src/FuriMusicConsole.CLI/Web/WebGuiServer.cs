@@ -23,7 +23,7 @@ public class WebGuiServer
     private readonly HttpListener _listener;
     private bool _isRunning;
     private Thread? _listenerThread;
-    
+
     private readonly List<HttpListenerResponse> _clients = new();
     private readonly object _clientsLock = new();
     private readonly object _fileLock = new();
@@ -257,7 +257,7 @@ public class WebGuiServer
     {
         var request = context.Request;
         var response = context.Response;
-        
+
         string safeRoot = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "Web/client/dist"));
         if (!Directory.Exists(safeRoot))
         {
@@ -1142,7 +1142,7 @@ public class WebGuiServer
             byte[] data = ms.ToArray();
 
             bool isWav = filename?.EndsWith(".wav", StringComparison.OrdinalIgnoreCase) ?? false;
-            
+
             if (isWav)
             {
                 var samples = FuriMusicConsole.Core.IO.WavImporter.Import(data);
@@ -1157,7 +1157,8 @@ public class WebGuiServer
                 int depth = FuriMusicConsole.Core.DSL.DslParser.GetNestingDepth(
                     dslText,
                     idx => _audioPlayer.GetSlot(idx).DslContent,
-                    path => {
+                    path =>
+                    {
                         try { return File.ReadAllText(path); } catch { return null; }
                     },
                     new HashSet<string>()
@@ -1250,7 +1251,7 @@ public class WebGuiServer
                 string modifier = modProp.GetString()?.ToLowerInvariant() ?? "none";
 
                 var slot = _audioPlayer.GetSlot(slotIdx);
-                
+
                 float speed = 1.0f;
                 bool reverse = false;
                 bool highPass = false;

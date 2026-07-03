@@ -203,7 +203,8 @@ public class DslTests
 
         int depth = DslParser.GetNestingDepth(
             dsl1,
-            idx => {
+            idx =>
+            {
                 if (idx == 2) return dsl2;
                 if (idx == 3) return dsl3;
                 if (idx == 4) return dsl4;
@@ -224,7 +225,8 @@ public class DslTests
 
         int depth = DslParser.GetNestingDepth(
             dsl1,
-            idx => {
+            idx =>
+            {
                 if (idx == 1) return dsl2;
                 if (idx == 0) return dsl1;
                 return null;
@@ -261,14 +263,14 @@ public class DslTests
         {
             var parsed = DslParser.Parse(System.IO.File.ReadAllText(bPath));
             Assert.True(parsed.Success);
-            
+
             var player = new NestedSequencerPlayer();
-            player.Trigger(parsed, 120.0, 1.0f, false, false, (_, _, _) => {}, 1, "B.txt");
+            player.Trigger(parsed, 120.0, 1.0f, false, false, (_, _, _) => { }, 1, "B.txt");
             Assert.True(player.IsActive);
-            
+
             float[] buffer = new float[2048];
             player.Read(buffer, 0, buffer.Length, 44100.0);
-            
+
             bool hasAudio = false;
             foreach (float s in buffer)
             {
@@ -290,11 +292,11 @@ public class DslTests
         {
             var parsed = DslParser.Parse(System.IO.File.ReadAllText(cPath));
             Assert.True(parsed.Success);
-            
+
             var player = new NestedSequencerPlayer();
-            player.Trigger(parsed, 69.0, 1.0f, false, false, (_, _, _) => {}, 1, "C.txt");
+            player.Trigger(parsed, 69.0, 1.0f, false, false, (_, _, _) => { }, 1, "C.txt");
             Assert.True(player.IsActive);
-            
+
             float[] buffer = new float[2048];
             int loopCount = 0;
             bool hasAudio = false;
@@ -380,14 +382,14 @@ public class DslTests
             var parsed = DslParser.Parse(System.IO.File.ReadAllText(c2Path));
             Assert.True(parsed.Success);
             Assert.Empty(parsed.Errors);
-            
+
             var player = new NestedSequencerPlayer();
-            player.Trigger(parsed, 69.0, 1.0f, false, false, (_, _, _) => {}, 1, "C2.txt");
+            player.Trigger(parsed, 69.0, 1.0f, false, false, (_, _, _) => { }, 1, "C2.txt");
             Assert.True(player.IsActive);
-            
+
             float[] buffer = new float[2048];
             player.Read(buffer, 0, buffer.Length, 44100.0);
-            
+
             bool hasAudio = false;
             foreach (float s in buffer)
             {

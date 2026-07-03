@@ -2,7 +2,7 @@ using System;
 
 namespace FuriMusicConsole.Core.DSP;
 
-public class SamplePlayer
+public class SamplePlayer : IActivePlayer
 {
     private float[]? _wavBuffer;
     private double _position;

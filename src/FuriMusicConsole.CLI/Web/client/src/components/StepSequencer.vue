@@ -31,6 +31,20 @@
                }">
           </div>
         </template>
+
+        <!-- Slot Rows -->
+        <template v-for="slotIndex in 8" :key="'slot-' + (slotIndex - 1)">
+          <div class="text-xs font-mono font-semibold flex items-center pr-2 text-amber-500">Slot {{ slotIndex - 1 }}</div>
+          <div v-for="s in 16" :key="s - 1"
+               @click="toggleStep(s - 1, 'slot(' + (slotIndex - 1) + ')')"
+               class="h-9 rounded cursor-pointer transition-all border border-white/5 step-cell"
+               :class="{
+                 'bg-amber-500 shadow-[0_0_12px_#f59e0b,0_0_4px_#f59e0b]': steps[s - 1] === 'slot(' + (slotIndex - 1) + ')',
+                 'bg-slate-900/60 hover:bg-slate-850/80': steps[s - 1] !== 'slot(' + (slotIndex - 1) + ')',
+                 'border-l-2 border-l-cyan-400 border-r-2 border-r-cyan-400 bg-cyan-400/5': currentStepIndex === s - 1
+               }">
+          </div>
+        </template>
       </div>
     </div>
   </div>

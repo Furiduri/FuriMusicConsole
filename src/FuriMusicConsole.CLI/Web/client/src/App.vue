@@ -9,25 +9,52 @@
           <p class="text-sm text-slate-400">Embedded Hardware Synth Controller</p>
         </div>
         <div class="flex items-center gap-2">
-          <span class="h-2.5 w-2.5 rounded-full bg-emerald-500 animate-pulse"></span>
-          <span class="text-xs font-semibold text-emerald-400 tracking-wider uppercase">Connected via SSE</span>
+          <span :class="[
+            'h-2.5 w-2.5 rounded-full transition-all duration-300',
+            connectionStatus === 'connected' ? 'bg-emerald-500 shadow-[0_0_8px_#10b981]' : '',
+            connectionStatus === 'connecting' ? 'bg-amber-500 animate-pulse shadow-[0_0_8px_#f59e0b]' : '',
+            connectionStatus === 'disconnected' ? 'bg-rose-500 shadow-[0_0_8px_#f43f5e]' : ''
+          ]"></span>
+          <span :class="[
+            'text-xs font-semibold tracking-wider uppercase transition-colors duration-300',
+            connectionStatus === 'connected' ? 'text-emerald-400' : '',
+            connectionStatus === 'connecting' ? 'text-amber-400' : '',
+            connectionStatus === 'disconnected' ? 'text-rose-400' : ''
+          ]">
+            {{ connectionStatus === 'connected' ? 'Connected via SSE' : connectionStatus === 'connecting' ? 'Connecting...' : 'Disconnected' }}
+          </span>
         </div>
       </header>
 
       <div class="grid grid-cols-1 lg:grid-cols-4 gap-6">
-        <!-- Controls Sidebar -->
-        <div class="lg:col-span-1 flex flex-col gap-6">
-          <MasterSettings />
-          <AdsrEnvelope />
+        <!-- Sidebar Navigation & Card Panel -->
+        <div class="lg:col-span-1 flex flex-col gap-4">
+          <!-- Sidebar Tabs -->
+          <nav class="flex flex-col gap-1 bg-slate-900/50 border border-white/5 p-2 rounded-xl">
+            <button v-for="tab in tabs" :key="tab.id"
+                    @click="activeTab = tab.id"
+                    :class="[
+                      'w-full text-left px-4 py-2 text-sm font-semibold rounded-lg transition-all cursor-pointer',
+                      activeTab === tab.id
+                        ? 'bg-gradient-to-r from-purple-500/25 to-cyan-500/25 text-cyan-300 border-l-2 border-cyan-400'
+                        : 'text-slate-400 hover:bg-white/5 hover:text-slate-200'
+                    ]">
+              {{ tab.name }}
+            </button>
+          </nav>
+
+          <!-- Component Container -->
+          <div class="flex flex-col gap-4">
+            <MasterSettings v-if="activeTab === 'master'" />
+            <SoundBank v-else-if="activeTab === 'soundbank'" />
+            <AdsrEnvelope v-else-if="activeTab === 'adsr'" />
+            <TextMacro v-else-if="activeTab === 'macro'" />
+            <LiveEditor v-else-if="activeTab === 'editor'" />
+          </div>
         </div>
 
-        <!-- Main Panel -->
+        <!-- Main Visualizer Panel -->
         <div class="lg:col-span-3 flex flex-col gap-6">
-          <div class="grid grid-cols-1 md:grid-cols-2 gap-6">
-            <SoundBank />
-            <LiveEditor />
-          </div>
-          <TextMacro />
           <StepSequencer />
         </div>
       </div>
@@ -36,14 +63,28 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, onUnmounted } from 'vue'
-import { setupSse, closeSse } from './store'
+import { onMounted, onUnmounted, ref, computed } from 'vue'
+import { setupSse, closeSse, store } from './store'
 import MasterSettings from './components/MasterSettings.vue'
 import AdsrEnvelope from './components/AdsrEnvelope.vue'
 import SoundBank from './components/SoundBank.vue'
 import TextMacro from './components/TextMacro.vue'
 import StepSequencer from './components/StepSequencer.vue'
 import LiveEditor from './components/LiveEditor.vue'
+
+const connectionStatus = computed(() => store.state.connectionStatus)
+
+type TabId = 'master' | 'soundbank' | 'adsr' | 'macro' | 'editor'
+
+const activeTab = ref<TabId>('master')
+
+const tabs = [
+  { id: 'master' as TabId, name: 'Master Settings' },
+  { id: 'soundbank' as TabId, name: 'Sound Bank' },
+  { id: 'adsr' as TabId, name: 'ADSR Envelope' },
+  { id: 'macro' as TabId, name: 'Text-to-Sound Macro' },
+  { id: 'editor' as TabId, name: 'Live Editor' }
+]
 
 onMounted(() => {
   setupSse()

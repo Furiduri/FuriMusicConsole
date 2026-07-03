@@ -43,28 +43,30 @@ public class Mixer
         }
     }
 
-    public void TriggerSample(float[] wavBuffer, float speed, bool reverse, bool highPass)
+    public SamplePlayer? TriggerSample(float[] wavBuffer, float speed, bool reverse, bool highPass)
     {
         for (int i = 0; i < SamplePlayers.Length; i++)
         {
             if (!SamplePlayers[i].IsActive)
             {
                 SamplePlayers[i].Trigger(wavBuffer, speed, reverse, highPass);
-                break;
+                return SamplePlayers[i];
             }
         }
+        return null;
     }
 
-    public void TriggerNested(DslParseResult dslData, double parentBpm, float speed, bool reverse, bool highPass, TriggerNestedDelegate triggerNested, int nestingLevel, string identifier)
+    public NestedSequencerPlayer? TriggerNested(DslParseResult dslData, double parentBpm, float speed, bool reverse, bool highPass, TriggerNestedDelegate triggerNested, int nestingLevel, string identifier)
     {
         for (int i = 0; i < NestedPlayers.Length; i++)
         {
             if (!NestedPlayers[i].IsActive)
             {
                 NestedPlayers[i].Trigger(dslData, parentBpm, speed, reverse, highPass, triggerNested, nestingLevel, identifier);
-                break;
+                return NestedPlayers[i];
             }
         }
+        return null;
     }
 
     public void Read(float[] buffer, int offset, int count, double sampleRate, float masterEnvelope = 1.0f)

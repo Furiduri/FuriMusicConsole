@@ -17,6 +17,7 @@ export interface SynthState {
   currentStepIndex: number
   liveDsl: string
   validationErrors: string[]
+  connectionStatus: 'connected' | 'connecting' | 'disconnected'
 }
 
 const state = reactive<SynthState>({
@@ -32,7 +33,8 @@ const state = reactive<SynthState>({
   steps: Array(16).fill(null),
   currentStepIndex: -1,
   liveDsl: '',
-  validationErrors: []
+  validationErrors: [],
+  connectionStatus: 'disconnected'
 })
 
 let eventSource: EventSource | null = null
@@ -41,7 +43,17 @@ export function setupSse() {
   if (eventSource) {
     eventSource.close()
   }
+  state.connectionStatus = 'connecting'
   eventSource = new EventSource('/api/events')
+  
+  eventSource.onopen = () => {
+    state.connectionStatus = 'connected'
+  }
+  
+  eventSource.onerror = () => {
+    state.connectionStatus = 'connecting'
+  }
+
   eventSource.onmessage = (event) => {
     try {
       const data = JSON.parse(event.data)
@@ -62,6 +74,7 @@ export function closeSse() {
     eventSource.close()
     eventSource = null
   }
+  state.connectionStatus = 'disconnected'
 }
 
 export async function postState(payload: any) {

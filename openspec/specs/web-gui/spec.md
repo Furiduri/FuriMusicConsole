@@ -31,6 +31,10 @@ Provide a built-in web interface for control, visualization, and live-coding of 
 * **REQ-WEB-15**: When `/api/live` receives a payload, the server MUST validate the incoming DSL text. If the DSL is invalid, the server MUST return HTTP 400 Bad Request with a list of validation errors. If valid, the server MUST lock the file, write the content, update the cached write-hash, and hot-reload the active sequencer and audio state.
 * **REQ-WEB-16**: The Web UI MUST provide a live editor component to view/edit this text and display validation errors returned by the server.
 
+### Sequencer Slots and SSE UI Status
+* **REQ-WEB-17**: The Step Sequencer Pattern MUST support programming slots (slot(0) through slot(7)) in addition to notes.
+* **REQ-WEB-18**: The Web UI MUST display a reactive SSE connection indicator reflecting active, connecting, and closed states.
+
 ## Scenarios
 
 ### Scenario 1: Accessing the SPA Interface
@@ -85,3 +89,13 @@ Provide a built-in web interface for control, visualization, and live-coding of 
 * **When** a client sends a `POST` request to `/api/live` with invalid DSL content
 * **Then** the server MUST NOT modify `live.txt` or reload state
 * **And** the server MUST return HTTP 400 Bad Request with a list of validation errors
+
+### Scenario 10: Programming Step Sequencer Slots
+* **Given** the step sequencer interface is loaded in the Web UI
+* **When** a user programs a step using a slot from `slot(0)` through `slot(7)`
+* **Then** the Step Sequencer Pattern MUST store and transmit the slot value instead of a standard note.
+
+### Scenario 11: Reactive SSE Connection Status Indicator
+* **Given** the Web UI is open in a browser
+* **When** the SSE stream connection status changes between active, connecting, and closed
+* **Then** the Web UI MUST display the corresponding state on the connection indicator reactively.

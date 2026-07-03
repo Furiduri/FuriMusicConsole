@@ -87,7 +87,7 @@ public class AudioPlayerTests
             SustainLevel = 1.0f,
             ReleaseTime = 0.0f
         };
-        
+
         var player1 = new AudioPlayer(sequencer, mixer, envelope);
         player1.Volume = 0.5f;
         player1.Play();
@@ -101,7 +101,7 @@ public class AudioPlayerTests
 
         // Reset mixer and make sure both produce identical notes but different volumes
         player1.Read(buffer1, 0, buffer1.Length);
-        
+
         // Reset mixer for player 2
         mixer.Reset();
         player2.Read(buffer2, 0, buffer2.Length);

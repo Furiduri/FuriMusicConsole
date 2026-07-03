@@ -30,7 +30,7 @@ public class DspTests
             {
                 double time = i / 44100.0;
                 float sample = osc.GenerateSample(time);
-                Assert.True(sample >= -1.01f && sample <= 1.01f, 
+                Assert.True(sample >= -1.01f && sample <= 1.01f,
                     $"Oscillator {osc.GetType().Name} output {sample} at time {time} is out of bounds [-1.0, 1.0]");
             }
         }
@@ -40,7 +40,7 @@ public class DspTests
     public void SineOscillator_MathematicalMatch()
     {
         var sine = new SineOscillator { Frequency = 440f };
-        
+
         // Scenario 1: First sample (time = 0.0, phase = 0)
         float sampleZero = sine.GenerateSample(0.0);
         Assert.Equal(0.0f, sampleZero, 5);
@@ -56,7 +56,7 @@ public class DspTests
     public void SquareOscillator_MathematicalMatch()
     {
         var square = new SquareOscillator { Frequency = 440f };
-        
+
         // First half cycle: phase in [0, pi) -> output 1.0
         Assert.Equal(1.0f, square.GenerateSample(0.0), 5);
         Assert.Equal(1.0f, square.GenerateSample(0.0005), 5);
@@ -70,7 +70,7 @@ public class DspTests
     public void SawtoothOscillator_MathematicalMatch()
     {
         var saw = new SawtoothOscillator { Frequency = 440f };
-        
+
         // time = 0 -> phase = 0 -> output -1.0
         Assert.Equal(-1.0f, saw.GenerateSample(0.0), 5);
 
@@ -85,7 +85,7 @@ public class DspTests
     public void TriangleOscillator_MathematicalMatch()
     {
         var tri = new TriangleOscillator { Frequency = 440f };
-        
+
         // time = 0 -> phase = 0 -> output 1.0
         Assert.Equal(1.0f, tri.GenerateSample(0.0), 5);
 
@@ -236,7 +236,7 @@ public class DspTests
             Assert.Equal(expectedSize, info.Length);
 
             byte[] bytes = File.ReadAllBytes(tempFile);
-            
+
             // Check RIFF header
             Assert.Equal((byte)'R', bytes[0]);
             Assert.Equal((byte)'I', bytes[1]);
@@ -274,7 +274,7 @@ public class DspTests
         {
             WavExporter.ExportRaw(tempFile16, samples, WavBitDepth.Bits16);
             byte[] bytes = File.ReadAllBytes(tempFile16);
-            
+
             // Data starts at offset 44 (header is 44 bytes)
             short left = BitConverter.ToInt16(bytes, 44);
             short right = BitConverter.ToInt16(bytes, 46);

@@ -9,7 +9,7 @@ public class LiveTrack
         context.Bpm = 124;
         context.SetOscillatorType(OscillatorType.Triangle); // Deep, clean bass waveform
         context.SetAdsr(0.03f, 0.08f, 0.6f, 0.15f); // Smooth attack and quick release
-        
+
         // Clean any old steps
         context.ClearSteps();
 
