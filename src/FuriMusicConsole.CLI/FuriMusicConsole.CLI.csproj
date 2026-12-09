@@ -17,6 +17,10 @@
     <ProjectReference Include="..\FuriMusicConsole.Scripting\FuriMusicConsole.Scripting.csproj" />
   </ItemGroup>
 
+  <Target Name="NpmInstall" BeforeTargets="NpmRunBuild" Condition="!Exists('Web/client/node_modules')">
+    <Exec Command="npm ci" WorkingDirectory="Web/client" />
+  </Target>
+
   <Target Name="NpmRunBuild" BeforeTargets="Build">
     <Exec Command="npm run build" WorkingDirectory="Web/client" />
   </Target>

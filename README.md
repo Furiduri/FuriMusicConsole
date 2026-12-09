@@ -12,6 +12,7 @@ To get the synthesizer running and hear your first loop:
    ```bash
    dotnet build bootstrap-music-synthesizer.slnx
    ```
+   The build also compiles the Web GUI client, so Node.js (with `npm`) must be on your `PATH`. On the first build it runs `npm ci` in `src/FuriMusicConsole.CLI/Web/client` to install the client dependencies.
 2. **Run the CLI visualizer & web server:**
    ```bash
    dotnet run --project src/FuriMusicConsole.CLI
